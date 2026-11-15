@@ -1,0 +1,115 @@
+import { useMemo } from 'react';
+import Markdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import { normalizeMarkdown } from '../utils/markdown.js';
+
+/**
+ * @typedef {Object} FlightLeg
+ * @property {string} from - Departure city/airport
+ * @property {string} to - Arrival city/airport
+ * @property {string} date - Flight date
+ * @property {string} airline - Airline name
+ * @property {string} duration - Flight duration
+ * @property {string} [layover] - Optional layover information
+ * @property {number} price_per_person - Price per person for this leg
+ */
+
+/**
+ * @typedef {Object} FlightData
+ * @property {FlightLeg[]} legs - Array of flight legs
+ * @property {number} total_price - Total price for all legs
+ * @property {string} [currency] - Currency code (e.g., "USD")
+ */
+
+/**
+ * FlightResults component - displays structured flight data or falls back to markdown
+ * @param {Object} props
+ * @param {FlightData | string} props.data - Flight data as JSON or markdown string
+ * @returns {JSX.Element}
+ */
+export function FlightResults({ data }) {
+  // Try parsing JSON, fallback to markdown if parsing fails
+  const flightData = useMemo(() => {
+    if (typeof data === 'string') {
+      try {
+        return JSON.parse(data);
+      } catch {
+        return null;
+      }
+    }
+    return data;
+  }, [data]);
+
+  // Fallback to markdown renderer if parsing fails
+  if (!flightData || !flightData.legs || !Array.isArray(flightData.legs)) {
+    return (
+      <div className="md">
+        <Markdown remarkPlugins={[remarkGfm]}>
+          {normalizeMarkdown(typeof data === 'string' ? data : '')}
+        </Markdown>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flight-results">
+      <h3>Flight Options</h3>
+      <div className="flight-legs">
+        {flightData.legs.map((leg, i) => (
+          <FlightCard key={i} leg={leg} />
+        ))}
+      </div>
+      <div className="flight-total">
+        <strong>Total:</strong>
+        <span className="price">
+          {flightData.currency || '$'}{flightData.total_price}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * FlightCard sub-component - displays individual flight leg
+ * @param {Object} props
+ * @param {FlightLeg} props.leg - Flight leg data
+ * @returns {JSX.Element}
+ */
+function FlightCard({ leg }) {
+  return (
+    <div className="flight-card">
+      <div className="flight-route">
+        <span className="city">{leg.from}</span>
+        <svg className="arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M5 12h14M12 5l7 7-7 7" />
+        </svg>
+        <span className="city">{leg.to}</span>
+      </div>
+
+      <div className="flight-details">
+        <div className="detail">
+          <small>Date</small>
+          <span>{leg.date}</span>
+        </div>
+        <div className="detail">
+          <small>Airline</small>
+          <span>{leg.airline}</span>
+        </div>
+        <div className="detail">
+          <small>Duration</small>
+          <span>{leg.duration}</span>
+        </div>
+        {leg.layover && (
+          <div className="detail">
+            <small>Layover</small>
+            <span>{leg.layover}</span>
+          </div>
+        )}
+      </div>
+
+      <div className="flight-price">
+        ${leg.price_per_person} <small>per person</small>
+      </div>
+    </div>
+  );
+}

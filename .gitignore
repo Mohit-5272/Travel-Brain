@@ -1,0 +1,259 @@
+# =============================================================
+# TravelBrain AI — .gitignore
+# Full-stack: Python (uv) + Node.js/Express + Vite/React
+# =============================================================
+
+# -------------------------------------------------------
+# SECRETS & ENVIRONMENT
+# -------------------------------------------------------
+.env
+.env.*
+!.env.example
+!**/.env.example
+.envrc
+*.pem
+*.key
+*.cert
+*.p12
+*.pfx
+
+# -------------------------------------------------------
+# PYTHON
+# -------------------------------------------------------
+__pycache__/
+*.py[codz]
+*$py.class
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+
+# Distribution / packaging
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+*.whl
+MANIFEST
+
+# PyInstaller
+*.manifest
+*.spec
+
+# uv / pip / pdm / pixi
+.pdm-python
+.pdm-build/
+.pixi/
+__pypackages__/
+
+# Testing & coverage
+coverage/
+htmlcov/
+.tox/
+.nox/
+.coverage
+.coverage.*
+.cache
+nosetests.xml
+coverage.xml
+*.cover
+*.py.cover
+.hypothesis/
+.pytest_cache/
+.vitest/
+cover/
+
+# Type checkers
+.mypy_cache/
+.dmypy.json
+dmypy.json
+.pyre/
+.pytype/
+.ruff_cache/
+
+# Jupyter / IPython
+.ipynb_checkpoints/
+profile_default/
+ipython_config.py
+
+# Misc Python tooling
+cython_debug/
+*.sage.py
+tempCodeRunnerFile.py
+.pypirc
+
+# Installer logs
+pip-log.txt
+pip-delete-this-directory.txt
+
+# C extensions
+*.so
+
+# -------------------------------------------------------
+# NODE.JS / NPM / YARN / PNPM
+# -------------------------------------------------------
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+.npm/
+.yarn/
+.pnp.*
+
+# -------------------------------------------------------
+# VITE / REACT (client build output & cache)
+# -------------------------------------------------------
+client/dist/
+client/dist-ssr/
+.vite/
+# Vite timestamp files created during dev
+vite.config.js.timestamp-*
+vite.config.ts.timestamp-*
+*.local
+
+# -------------------------------------------------------
+# EXPRESS (server build output, if any)
+# -------------------------------------------------------
+server/dist/
+
+# -------------------------------------------------------
+# DATABASE & CACHE
+# -------------------------------------------------------
+*.sqlite
+*.sqlite3
+*.sqlite3-journal
+db.sqlite3
+db.sqlite3-journal
+
+# Redis dump / persistence files
+*.rdb
+*.aof
+*.pid
+
+# Neon / Postgres local state file
+.neon
+
+# -------------------------------------------------------
+# LOGS
+# -------------------------------------------------------
+logs/
+*.log
+*.log.*
+
+# -------------------------------------------------------
+# DOCKER OVERRIDES (base files are tracked)
+# -------------------------------------------------------
+docker-compose.override.yml
+docker-compose.local.yml
+
+# -------------------------------------------------------
+# EDITOR & IDE
+# -------------------------------------------------------
+# VS Code — keep shared workspace settings, ignore personal ones
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+
+# JetBrains IDEs
+.idea/
+
+# Vim / Emacs / Visual Studio swap & metadata
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+*~
+*.swp
+*.swo
+
+# Kiro AI IDE
+.kiro/
+
+# mkdocs / Sphinx generated docs
+docs/_build/
+/site
+
+# -------------------------------------------------------
+# OPERATING SYSTEM
+# -------------------------------------------------------
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+# Windows
+Thumbs.db
+Thumbs.db:encryptable
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+
+# -------------------------------------------------------
+# AI AGENT SCRATCH DIRECTORIES
+# -------------------------------------------------------
+# Antigravity / Gemini Code Assist
+.gemini/
+.antigravity/
+# Claude Code
+.claude/
+# Cursor / Codex / Windsurf
+.cursor/
+.codex/
+.windsurf/
+
+# -------------------------------------------------------
+# VERCEL / DEPLOYMENT
+# -------------------------------------------------------
+.vercel/
+
+# -------------------------------------------------------
+# TEMPORARY & ONE-OFF SCRATCH FILES
+# (old filenames kept so they stay excluded if ever re-created)
+# -------------------------------------------------------
+*.tmp
+*.temp
+*.bak
+*.orig
+*.rej
+test.txt
+PHASE4_COMPLETE.txt
+PHASE5_README.md
+update_readme.py
+
+# -------------------------------------------------------
+# INTENTIONALLY NOT IGNORED (tracked in git)
+# -------------------------------------------------------
+# .python-version   → uv reads this to pick the right interpreter
+# uv.lock           → reproducible Python installs
+# pyproject.toml    → Python project manifest & dependency spec
+# server/package-lock.json, client/package-lock.json, package-lock.json → reproducible Node installs
+# .env.example      → safe template, no real secrets
+# check_config.py   → runtime file: spawned by pythonRunner.js to validate keys
+# run_agent.py      → runtime file: spawned by pythonRunner.js for every query
+# Dockerfile        → tracked — standard deployment artifact
+# docker-compose.yml → tracked — standard deployment artifact
+# .dockerignore     → tracked — needed by the Docker build
+# vercel.json       → tracked — Vercel routing config
+# .vercelignore     → tracked — Vercel exclusion list
