@@ -140,27 +140,28 @@ def extract_preview(state_snapshot: dict, node_name: str) -> str:
     return text[:120].strip() + ("…" if len(text) > 120 else "")
 
 
-def run_streaming(message: str, thread_id: str, credentials: Credentials) -> None:
-    """
-    Run the travel agent with graph.stream(), emitting one JSON event line
-    per completed LangGraph node.  All MCP/API calls happen inside the graph
-    exactly as before — nothing is faked.
+class InvalidThread(Exception):
+    pass
 
-    IMPORTANT: graph.stream() with default stream_mode="updates" yields
-    { node_name: { only_the_keys_that_node_set } } for each step.
-    That means the last step only contains what final_agent set — NOT the
-    full accumulated state.  We must merge each step's updates ourselves.
 
-    Multi-turn follow-ups:
-    For an existing thread_id we pass only {"messages", "user_query"} as
-    graph input.  The PostgreSQL checkpointer restores all previous state
-    (flight_results, hotel_results, etc.) automatically, so targeted updates
-    do NOT overwrite unchanged fields with empty strings.
-    """
+def checkpoint_id(snapshot):
+    if not snapshot or not snapshot.values or snapshot.next:
+        return None
+    return snapshot.config.get("configurable", {}).get("checkpoint_id")
+
+
+def run_turn(message, thread_id, *, resume, expected, streaming):
+    """Use one checkpoint contract for JSON and streaming requests."""
     from langchain_core.messages import HumanMessage
 
     graph = get_travel_graph()
     config = {"configurable": {"thread_id": thread_id}}
+    existing = graph.get_state(config)
+    if resume:
+        if not expected or checkpoint_id(existing) != expected:
+            raise InvalidThread("Saved trip memory is unavailable or out of date. Start a new trip.")
+    elif existing and existing.values:
+        raise InvalidThread("This thread already exists. Start a new trip.")
 
     # Accumulate state across all steps — mimics what .invoke() does internally
     accumulated: dict = {
@@ -181,18 +182,10 @@ def run_streaming(message: str, thread_id: str, credentials: Credentials) -> Non
 
     # Pre-populate from the checkpointer for follow-up queries so the "done"
     # event always carries the full picture (unchanged fields included).
-    try:
-        existing = graph.get_state(config)
-        if existing and existing.values:
-            for key in ("flight_results", "hotel_results", "weather_results",
-                        "visa_results", "itinerary",
-                        "destination", "origin", "duration_days",
-                        "travelers", "trip_start_date"):
-                val = existing.values.get(key)
-                if val:
-                    accumulated[key] = val
-    except Exception:
-        pass  # First call or checkpointer unavailable — start fresh
+    if resume:
+        for key in accumulated.keys() - {"messages", "llm_calls"}:
+            if key in existing.values:
+                accumulated[key] = existing.values[key]
 
     # Minimal input: only new message + user_query.
     # For existing threads the checkpointer provides all other state fields,
@@ -204,7 +197,7 @@ def run_streaming(message: str, thread_id: str, credentials: Credentials) -> Non
         "user_query": message,
     }
 
-    for step in graph.stream(graph_input, config=config):
+    for step in graph.stream(graph_input, config=config, stream_mode="updates"):
         # With a parallel fan-out graph, a single step can contain updates
         # from MULTIPLE nodes that completed concurrently.
         # Iterate over every node in this step (usually 1, but can be >1).
@@ -224,6 +217,8 @@ def run_streaming(message: str, thread_id: str, credentials: Credentials) -> Non
                     elif value is not None and value != "":
                         accumulated[key] = value
 
+            if not streaming:
+                continue
             agent_id = NODE_TO_AGENT_ID.get(node_name, node_name)
             preview  = extract_preview(state_updates, node_name)
 
@@ -263,7 +258,12 @@ def run_streaming(message: str, thread_id: str, credentials: Credentials) -> Non
     dest_for_emit     = accumulated.get("destination") or cal_meta["destination"]
     start_date_for_emit = accumulated.get("trip_start_date") or cal_meta["start_date"]
 
+    completed = checkpoint_id(graph.get_state(config))
+    if not completed or completed == expected:
+        raise InvalidThread("Could not confirm completed memory. Start a new trip.")
     emit({
+        "success": True,
+        "checkpoint_id": completed,
         "type":            "done",
         "thread_id":       thread_id,
         "answer":          final_answer,
@@ -276,27 +276,6 @@ def run_streaming(message: str, thread_id: str, credentials: Credentials) -> Non
         # Calendar export metadata (used by frontend iCal utility)
         "destination":     dest_for_emit,
         "start_date":      start_date_for_emit,
-    })
-
-
-def run_blocking(message: str, thread_id: str, credentials: Credentials) -> None:
-    """
-    Original blocking mode: graph.invoke() — waits until fully done then
-    prints one JSON result.  Kept for backward compatibility.
-    """
-    from src.graph.runner import run_travel_agent
-
-    result = run_travel_agent(user_input=message, thread_id=thread_id)
-
-    emit({
-        "success":         True,
-        "thread_id":       result["thread_id"],
-        "answer":          result["answer"],
-        "flight_results":  result.get("flight_results", ""),
-        "hotel_results":   result.get("hotel_results", ""),
-        "weather_results": result.get("weather_results", ""),
-        "itinerary":       result.get("itinerary", ""),
-        "llm_calls":       result.get("llm_calls", 0),
     })
 
 
@@ -319,11 +298,10 @@ def main():
         )
 
         with use_credentials(credentials):
-            if stream_mode:
-                run_streaming(message, thread_id, credentials)
-            else:
-                run_blocking(message, thread_id, credentials)
-
+            run_turn(message, thread_id, resume=request.get("resume") is True,
+                     expected=request.get("checkpoint_id"), streaming=stream_mode)
+    except InvalidThread as exc:
+        emit({"type": "error", "success": False, "code": "INVALID_THREAD", "error": str(exc)})
     except Exception as e:
         traceback.print_exc(file=sys.stderr)
         emit({

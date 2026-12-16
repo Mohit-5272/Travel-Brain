@@ -227,13 +227,13 @@ function streamPython(
 /**
  * Run the travel agent (blocking — returns when fully done).
  */
-async function runTravelAgent({ message, threadId, groqApiKey, databaseUrl }) {
+async function runTravelAgent({ message, threadId, groqApiKey, databaseUrl, resume, checkpointId }) {
   return runPython("run_agent.py", {
     message,
     thread_id: threadId || null,
     groq_api_key: groqApiKey || null,
     database_url: databaseUrl || null,
-    stream: false,
+    stream: false, resume, checkpoint_id: checkpointId,
   });
 }
 
@@ -250,7 +250,7 @@ async function runTravelAgent({ message, threadId, groqApiKey, databaseUrl }) {
  * @param {Function} params.onClose  - called when Python process exits cleanly
  * @returns {{ kill: Function }}
  */
-function streamTravelAgent({ message, threadId, groqApiKey, databaseUrl, onLine, onError, onClose }) {
+function streamTravelAgent({ message, threadId, groqApiKey, databaseUrl, resume, checkpointId, onLine, onError, onClose }) {
   return streamPython(
     "run_agent.py",
     {
@@ -258,7 +258,7 @@ function streamTravelAgent({ message, threadId, groqApiKey, databaseUrl, onLine,
       thread_id: threadId || null,
       groq_api_key: groqApiKey || null,
       database_url: databaseUrl || null,
-      stream: true,
+      stream: true, resume, checkpoint_id: checkpointId,
     },
     { onLine, onError, onClose }
   );

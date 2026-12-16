@@ -1,4 +1,5 @@
-import { useState, useCallback, useRef } from "react";
+import { useState, useCallback, useRef, useEffect } from "react";
+import axios from "axios";
 
 /**
  * Initial agent states — matches the LangGraph nodes in execution order.
@@ -103,6 +104,67 @@ export function useTravel() {
 
   // Keep a ref to the active EventSource so we can close it on reset/unmount
   const esRef = useRef(null);
+  const [saveState, setSaveState] = useState("idle");
+  const pending = useRef(null);
+
+  const disconnect = useCallback(() => {
+    esRef.current?.close();
+    esRef.current = null;
+    pending.current = null;
+  }, []);
+  useEffect(() => disconnect, [disconnect]);
+
+  const confirmSave = useCallback(() => {
+    disconnect();
+    setSaveState("idle");
+    setTripSavedCount(c => c + 1);
+  }, [disconnect]);
+
+  const checkSave = useCallback(async () => {
+    const turn = pending.current;
+    if (!turn) return;
+    setSaveState("checking");
+    try {
+      const options = { timeout: 5000, withCredentials: true };
+      const list = await axios.get("/api/trips", options);
+      if (pending.current !== turn) return;
+      const row = list.data.trips.find(t => t.thread_id === turn.thread_id);
+      if (row && turn.save_id) {
+        const { data } = await axios.get(`/api/trips/${row.id}`, options);
+        if (pending.current !== turn) return;
+        if (data.thread_id === turn.thread_id && data.full_result?.save_id === turn.save_id) {
+          confirmSave();
+          return;
+        }
+      }
+    } catch {
+      // Verification can be retried without running the agents again.
+    }
+    if (pending.current === turn) setSaveState("unconfirmed");
+  }, [confirmSave]);
+
+  const restoreTrip = useCallback((trip) => {
+    const id = trip?.thread_id;
+    const saved = trip?.full_result;
+    const unresolved = pending.current;
+    if (unresolved && unresolved.thread_id === id &&
+        (!unresolved.save_id || unresolved.save_id !== saved?.save_id)) {
+      throw new Error("This saved version predates the pending update");
+    }
+    if (typeof id !== "string" || !id.trim() || id !== id.trim() ||
+        typeof saved?.answer !== "string" || !saved.answer.trim() ||
+        (saved.thread_id !== undefined && saved.thread_id !== id) ||
+        (trip.query != null && typeof trip.query !== "string")) {
+      throw new Error("Invalid saved trip");
+    }
+    disconnect();
+    setSaveState("idle");
+    setThreadId(id);
+    setResult(saved);
+    setError(null);
+    setAgents(INITIAL_AGENTS);
+    setLoading(false);
+  }, [disconnect]);
 
   const plan = useCallback(
     (message) =>
@@ -138,11 +200,24 @@ export function useTravel() {
         esRef.current = es;
 
         es.onmessage = (event) => {
+          if (esRef.current !== es) return;
           let data;
           try {
             data = JSON.parse(event.data);
           } catch {
             return; // ignore malformed lines
+          }
+
+          if (pending.current) {
+            if (data.type === "trip_saved") confirmSave();
+            else if (data.type === "trip_save_failed") {
+              es.close();
+              esRef.current = null;
+              setThreadId(null);
+              setSaveState("failed");
+            }
+            else if (data.type === "error") es.onerror();
+            return;
           }
 
           // ── Progress event: one agent just finished ──────────────────────
@@ -182,6 +257,8 @@ export function useTravel() {
               start_date:      data.start_date  || "",
             };
 
+            pending.current = data;
+            setSaveState("saving");
             setThreadId(data.thread_id || threadId);
             setResult(fullResult);
             setLoading(false);
@@ -189,15 +266,13 @@ export function useTravel() {
             // EventSource stays open — trip_saved will close it
           }
 
-          // ── Trip saved: DB write committed — refresh sidebar now ──────────
-          if (data.type === "trip_saved") {
-            es.close();
-            esRef.current = null;
-            setTripSavedCount((c) => c + 1);
-          }
-
           // ── Error: Python reported a failure ─────────────────────────────
           if (data.type === "error") {
+            if (data.code === "INVALID_THREAD") {
+              setThreadId(null);
+              setSaveState("invalid");
+              setTripSavedCount(c => c + 1);
+            }
             es.close();
             esRef.current = null;
 
@@ -219,8 +294,13 @@ export function useTravel() {
 
         // ── Network / connection error ─────────────────────────────────────
         es.onerror = () => {
+          if (esRef.current !== es) return;
           es.close();
           esRef.current = null;
+          if (pending.current) {
+            checkSave();
+            return;
+          }
 
           setAgents((prev) =>
             prev.map((a) =>
@@ -235,20 +315,19 @@ export function useTravel() {
           reject(err);
         };
       }),
-    [threadId]
+    [threadId, checkSave, confirmSave]
   );
 
   const reset = useCallback(() => {
-    if (esRef.current) {
-      esRef.current.close();
-      esRef.current = null;
-    }
+    disconnect();
+    setSaveState("idle");
     setThreadId(null);
     setResult(null);
     setError(null);
     setAgents(INITIAL_AGENTS);
     setLoading(false);
-  }, []);
+  }, [disconnect]);
 
-  return { loading, result, error, threadId, agents, plan, reset, tripSavedCount };
+  return { loading, result, error, threadId, agents, plan, reset, tripSavedCount,
+    restoreTrip, saveState, checkSave };
 }
