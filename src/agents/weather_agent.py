@@ -79,7 +79,10 @@ def weather_agent(state: TravelState):
     city = state.get("destination", "") or extract_destination(state["user_query"])
 
     # Concurrent fetch — saves ~5-8s over two sequential asyncio.run() calls
-    weather_raw, forecast_raw = asyncio.run(_fetch_weather_data(city))
+    try:
+        weather_raw, forecast_raw = asyncio.run(_fetch_weather_data(city))
+    except Exception:
+        return {"weather_results": "Weather information unavailable."}
 
     weather_data  = unwrap(weather_raw)
     forecast_data = unwrap(forecast_raw)

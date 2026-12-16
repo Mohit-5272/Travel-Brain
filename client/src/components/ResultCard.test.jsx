@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, it, expect, vi } from 'vitest';
+import { render, screen, fireEvent } from '@testing-library/react';
 import { ResultCard } from './ResultCard';
 
 describe('ResultCard - Table Rendering', () => {
@@ -116,4 +116,45 @@ Please select one of the above options.
     const paragraph = screen.getByText(/Please select one of the above options/);
     expect(paragraph).toBeTruthy();
   });
+});
+
+vi.mock("../utils/calendar.js", async importOriginal => ({
+  ...(await importOriginal()), downloadICS: vi.fn(),
+}));
+import { downloadICS } from "../utils/calendar.js";
+
+it("renders the itinerary once and exports the same day to the calendar", () => {
+  const itinerary = "## Day 3\n\n### Morning\n\nCafé by the river\n\n---\n\n";
+  const result = { answer: "# Plan\n\n" + itinerary, itinerary, destination: "Paris", start_date: "2027-05-10" };
+  render(<ResultCard result={result} query="Cheaper hotels" />);
+  expect(screen.getAllByText("Café by the river")).toHaveLength(1);
+  fireEvent.click(screen.getByTitle("Export to Calendar (.ics)"));
+  const [calendar] = downloadICS.mock.calls[0];
+  expect(calendar).toContain("DTSTART:20270512T090000");
+  expect(calendar).toContain("LOCATION:Paris");
+  expect(calendar).toContain("DESCRIPTION:Café by the river");
+});
+
+it("shows only the edited day and still exports the whole trip", () => {
+  const itinerary = "## Day 1\n\n### Morning\n\nGardens\n\n---\n\n## Day 2\n\n### Morning\n\nLouvre\n\n---\n\n";
+  const result = { answer: "# Paris\n\n" + itinerary, itinerary, destination: "Paris", start_date: "2027-05-10",
+    turn: { route: "itinerary", research: [], itinerary: "edit", day: 2 } };
+  render(<ResultCard result={result} query="Change day 2" />);
+  expect(screen.queryByText("Gardens")).toBeNull();
+  expect(screen.getByText("Louvre")).toBeInTheDocument();
+  fireEvent.click(screen.getByTitle("Export to Calendar (.ics)"));
+  const [calendar] = downloadICS.mock.calls.at(-1);
+  expect(calendar).toContain("Gardens");
+  expect(calendar).toContain("Louvre");
+});
+
+it("keeps a hotel reply focused on hotels and the updated budget", () => {
+  const result = { answer: "# Paris\n\n## Estimated Budget\n\n$400\n\n---\n\n## Final Tips\n\nBring water",
+    itinerary: "## Day 1\n\nGardens", hotel_results: JSON.stringify([{ name: "Hotel Seine" }]),
+    turn: { route: "hotel", research: ["hotel"], itinerary: "preserve" } };
+  render(<ResultCard result={result} query="Cheaper hotels" />);
+  expect(screen.getByText("Hotel Seine")).toBeInTheDocument();
+  expect(screen.getByText("$400")).toBeInTheDocument();
+  expect(screen.queryByText("Gardens")).toBeNull();
+  expect(screen.queryByText("Bring water")).toBeNull();
 });

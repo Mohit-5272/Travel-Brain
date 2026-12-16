@@ -1,23 +1,4 @@
-"""Wires the agents together into the LangGraph workflow.
-
-Multi-turn execution order:
-  1. router_agent     — classifies the user query
-  2. Conditional fan-out:
-       "new_plan"  → flight_agent + hotel_agent + weather_agent + visa_agent (parallel)
-       "hotel"     → hotel_agent
-       "flight"    → flight_agent
-       "weather"   → weather_agent
-       "visa"      → visa_agent
-       "itinerary" → itinerary_agent  (skips data agents)
-       "summary"   → final_agent      (skips data + itinerary agents)
-  3. itinerary_agent  (fan-in from whichever data agents ran)
-  4. final_agent      (assembles the user-facing answer)
-  → END
-
-For follow-up queries the router re-runs only the agent(s) relevant to
-the user's question, then regenerates the itinerary + final summary with
-all previously-accumulated state from the PostgreSQL checkpointer.
-"""
+"""Run selected research in parallel, then optional itinerary work and one summary."""
 
 from functools import lru_cache
 
@@ -35,26 +16,12 @@ from src.config.session import require, resolve_database_url
 from src.graph.state import TravelState
 
 
+def _after_research(state: TravelState):
+    return "final_agent" if state["itinerary_mode"] == "preserve" else "itinerary_agent"
+
+
 def _route_decision(state: TravelState):
-    """
-    Conditional edge function called after router_agent.
-    Returns the next node name (str) or a list of node names for parallel fan-out.
-    LangGraph >=0.1.11 supports returning a list directly for parallel dispatch.
-    """
-    route = state.get("route", "new_plan")
-
-    if route == "new_plan":
-        # Fan-out: all four data agents run in parallel
-        return ["flight_agent", "hotel_agent", "weather_agent", "visa_agent"]
-
-    return {
-        "hotel":     "hotel_agent",
-        "flight":    "flight_agent",
-        "weather":   "weather_agent",
-        "visa":      "visa_agent",
-        "itinerary": "itinerary_agent",
-        "summary":   "final_agent",
-    }.get(route, ["flight_agent", "hotel_agent", "weather_agent", "visa_agent"])
+    return [name + "_agent" for name in state["research_agents"]] or _after_research(state)
 
 
 def build_graph() -> StateGraph:
@@ -89,16 +56,12 @@ def build_graph() -> StateGraph:
         ],
     )
 
-    # ── Data agents → itinerary (fan-in) ─────────────────────────────────────
-    # LangGraph waits only for the predecessor nodes that were ACTUALLY
-    # scheduled in the current execution, so targeted updates (e.g. only
-    # hotel_agent) do not deadlock waiting for the other three.
-    graph.add_edge("flight_agent",  "itinerary_agent")
-    graph.add_edge("hotel_agent",   "itinerary_agent")
-    graph.add_edge("weather_agent", "itinerary_agent")
-    graph.add_edge("visa_agent",    "itinerary_agent")
+    # Parallel nodes finish in the same LangGraph step. Their shared
+    # successor runs once with all the updates from that step.
+    for name in ("flight", "hotel", "weather", "visa"):
+        graph.add_conditional_edges(name + "_agent", _after_research,
+                                    ["itinerary_agent", "final_agent"])
 
-    # ── Sequential final synthesis ───────────────────────────────────────────
     graph.add_edge("itinerary_agent", "final_agent")
     graph.add_edge("final_agent", END)
 

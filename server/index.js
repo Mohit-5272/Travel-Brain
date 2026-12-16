@@ -9,7 +9,9 @@ const path = require("path");
 const express = require("express");
 
 // Load .env from the project root (one level up from /server)
-require("dotenv").config({ path: path.resolve(__dirname, "..", ".env") });
+if (require.main === module) {
+  require("dotenv").config({ path: path.resolve(__dirname, "..", ".env") });
+}
 
 const { createSessionMiddleware } = require("./middleware/session");
 const { createCorsMiddleware } = require("./middleware/cors");

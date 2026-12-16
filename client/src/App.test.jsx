@@ -214,3 +214,23 @@ it("clears an expired conversation and requires a fresh start", async () => {
   click("Send");
   expect(streams[1].thread).toBe("");
 });
+
+it.each([
+  [["hotel", "final"], "Hotel Agent", "Retained"],
+  [["final"], "Summary Agent", "Retained"],
+  [["itinerary", "final"], "Itinerary Agent", "Running"],
+])("uses the router's active agents %j", async (active_agents, running, itinerary) => {
+  render(<App />);
+  await screen.findByText("Paris");
+  await open("Paris");
+  click("Send");
+  const progress = agent => act(() => streams[0].emit({
+    type: "progress", agent, data: { active_agents },
+  }));
+  const row = name => screen.getByText(name).closest(".agent-row");
+  progress("router");
+  expect(row(running)).toHaveClass("agent-row-running");
+  expect(row("Itinerary Agent")).toHaveClass("agent-row-" + itinerary.toLowerCase());
+  if (active_agents.length > 1) progress(active_agents[0]);
+  expect(row("Summary Agent")).toHaveClass("agent-row-running");
+});

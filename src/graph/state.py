@@ -17,7 +17,12 @@ class TravelState(TypedDict):
     llm_calls: Annotated[int, operator.add]
     weather_results: str
     visa_results: str   # researched by visa_agent (runs in parallel with the other data agents)
-    route: str          # set by router_agent: "new_plan"|"hotel"|"flight"|"weather"|"visa"|"itinerary"|"summary"
+    route: str
+    research_agents: list[str]
+    itinerary_mode: str  # preserve, edit or rebuild
+    target_day: int | None
+    itinerary_warning: str
+    answer: str
     # ── Persistent trip entities (survive across follow-up turns) ─────────────
     destination: str    # e.g. "Tokyo" — extracted on Turn 1, reused on follow-ups
     origin: str         # e.g. "New York" — from "from <City>" in the original query
@@ -41,6 +46,11 @@ def initial_state(user_query: str) -> TravelState:
         "itinerary": "",
         "llm_calls": 0,
         "route": "",
+        "research_agents": [],
+        "itinerary_mode": "preserve",
+        "target_day": None,
+        "itinerary_warning": "",
+        "answer": "",
         # Trip entities — empty until router_agent/Turn 1 populates them
         "destination": "",
         "origin": "",

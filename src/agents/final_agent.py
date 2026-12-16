@@ -61,7 +61,7 @@ def extract_trip_details(user_query: str) -> dict:
 
     # Return 0 (falsy) when not found so the caller can fall back to state values.
     travelers = 0
-    for pattern in [r'(\d+)\s+people', r'(\d+)\s+traveler', r'(\d+)\s+person', r'for\s+(\d+)']:
+    for pattern in [r'(\d+)\s+people', r'(\d+)\s+traveler', r'(\d+)\s+person', r'for\s+(\d+)\b(?!\s*(?:days?|nights?|hours?|weeks?)\b)']:
         m = re.search(pattern, query_lower)
         if m:
             travelers = int(m.group(1))
@@ -164,10 +164,11 @@ def final_agent(state: TravelState):
     itinerary       = state.get("itinerary", "")
 
     trip = extract_trip_details(user_query)
+    user_query += "\nDestination: " + state.get("destination", "")
 
     # Problem 2 fix: prefer persisted duration_days / travelers from state so
     # a follow-up like "find cheaper hotels" doesn't reset days to 3 or travelers to 2.
-    days      = trip['days']      if trip['days']      else (state.get("duration_days") or 3)
+    days      = state.get("duration_days") or trip["days"] or 3
     travelers = trip['travelers'] if trip['travelers'] else (state.get("travelers")     or 2)
     budget_usd = trip['budget_usd']
 
@@ -198,6 +199,8 @@ def final_agent(state: TravelState):
 
     final_response = f"# Your {days}-Day Trip Plan\n\n"
 
+    if state.get("itinerary_warning"):
+        final_response += f"> {state['itinerary_warning']}\n\n"
     final_response += f"## Trip Summary\n\n{summary}\n\n"
 
     # Flight section: raw data from flight_agent (already human-readable text)
@@ -238,7 +241,7 @@ def final_agent(state: TravelState):
 """
 
     return {
-        "answer":    clean_unicode(final_response),
+        "answer":    final_response,
         "messages":  [],
         "llm_calls": bump_llm_calls(state, 1),   # only 1 LLM call now
     }

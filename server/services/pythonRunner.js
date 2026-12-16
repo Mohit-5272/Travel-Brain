@@ -44,7 +44,7 @@ function runPython(scriptName, inputData, timeoutMs = 5 * 60 * 1000) {
     });
 
     let stdout = "";
-    let stderr = "";
+
     let finished = false;
 
     const timer = setTimeout(() => {
@@ -59,9 +59,8 @@ function runPython(scriptName, inputData, timeoutMs = 5 * 60 * 1000) {
       stdout += chunk.toString();
     });
 
-    proc.stderr.on("data", (chunk) => {
-      stderr += chunk.toString();
-    });
+    // Provider diagnostics may contain prompts or credentials.
+    proc.stderr.resume();
 
     proc.on("error", (err) => {
       if (!finished) {
@@ -79,7 +78,7 @@ function runPython(scriptName, inputData, timeoutMs = 5 * 60 * 1000) {
       if (code !== 0 && !stdout.trim()) {
         return reject(
           new Error(
-            stderr.trim() || `Python script ${scriptName} exited with code ${code}`
+            `Python script ${scriptName} exited with code ${code}`
           )
         );
       }
@@ -102,7 +101,7 @@ function runPython(scriptName, inputData, timeoutMs = 5 * 60 * 1000) {
       } catch (parseErr) {
         reject(
           new Error(
-            `Invalid JSON from ${scriptName}: ${stdout.substring(0, 500)}`
+            `Invalid JSON from ${scriptName}`
           )
         );
       }
@@ -171,15 +170,13 @@ function streamPython(
         onLine(parsed);
       } catch {
         // Non-JSON line from Python (e.g. debug prints) — ignore silently
-        console.warn("[pythonRunner] Non-JSON stdout line:", trimmed.slice(0, 200));
+        console.warn("[pythonRunner] Invalid response line");
       }
     }
   });
 
-  proc.stderr.on("data", (chunk) => {
-    // Log Python tracebacks / warnings to Node's stderr for debugging
-    process.stderr.write(`[python:${scriptName}] ${chunk.toString()}`);
-  });
+  // Never forward raw provider errors or tracebacks to server logs.
+  proc.stderr.resume();
 
   proc.on("error", (err) => {
     if (!finished) {

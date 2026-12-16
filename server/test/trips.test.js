@@ -6,6 +6,7 @@ const { Client } = require("pg");
 const { once } = require("node:events");
 
 test("isolated history and planning", { skip: !process.env.PHASE2_TEST_URL }, async t => {
+  process.env.NODE_ENV = "test";
   const url = new URL(process.env.PHASE2_TEST_URL);
   assert.ok(["localhost", "127.0.0.1"].includes(url.hostname));
   const admin = new Client({ connectionString: url.href });

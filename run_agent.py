@@ -18,7 +18,6 @@ Streaming mode (stream: true in request):
 
 import json
 import os
-import re
 import sys
 import traceback
 import uuid
@@ -29,6 +28,8 @@ load_dotenv()
 
 from src.config.session import Credentials, use_credentials
 from src.graph.graph import get_travel_graph
+from src.graph.runner import trip_result
+from src.agents.router_agent import active_agents
 
 # Map LangGraph node names → human-readable agent IDs used by the frontend
 NODE_TO_AGENT_ID = {
@@ -56,77 +57,6 @@ NODE_STATE_KEY = {
 def emit(obj: dict) -> None:
     """Print one JSON line to stdout and flush immediately."""
     print(json.dumps(obj, default=str), flush=True)
-
-
-def extract_calendar_meta(message: str) -> dict:
-    """
-    Extract destination and an approximate start date from the user query.
-    Both values are best-effort and used only for the iCal export on the frontend.
-
-    Returns:
-        {
-          "destination": str,   e.g. "Tokyo"
-          "start_date":  str,   e.g. "2026-03-15"  (or today if month only given)
-        }
-    """
-    destination = ""
-    start_date = ""
-
-    # Destination: try multiple patterns in priority order so queries like
-    # "a 5 day Paris trip", "in Rome", or "visiting Tokyo" are all captured.
-
-    # 1. "to <City>" — e.g. "fly to Bangkok"
-    dest_m = re.search(r'\bto\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)', message)
-    if dest_m:
-        destination = dest_m.group(1).strip()
-
-    # 2. "<City> trip" — e.g. "a 5 day Paris trip"
-    if not destination:
-        dest_m = re.search(r'([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\s+trip\b', message)
-        if dest_m:
-            destination = dest_m.group(1).strip()
-
-    # 3. "in <City>" — e.g. "spend 3 days in Rome"
-    if not destination:
-        dest_m = re.search(r'\bin\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)', message)
-        if dest_m:
-            destination = dest_m.group(1).strip()
-
-    # 4. "visit[ing] <City>" — e.g. "I want to visit Barcelona"
-    if not destination:
-        dest_m = re.search(r'\bvisit(?:ing)?\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)', message)
-        if dest_m:
-            destination = dest_m.group(1).strip()
-
-    # Month name → map to a fixed day-of-month in the current/next year
-    MONTHS = {
-        "january": 1, "february": 2, "march": 3, "april": 4,
-        "may": 5, "june": 6, "july": 7, "august": 8,
-        "september": 9, "october": 10, "november": 11, "december": 12,
-    }
-    month_m = re.search(
-        r'\b(january|february|march|april|may|june|july|august|'
-        r'september|october|november|december)\b',
-        message.lower()
-    )
-    if month_m:
-        import datetime
-        today = datetime.date.today()
-        month_num = MONTHS[month_m.group(1)]
-        year = today.year if month_num >= today.month else today.year + 1
-        start_date = f"{year}-{month_num:02d}-01"
-
-    # Explicit YYYY-MM-DD in the query overrides the month guess
-    date_m = re.search(r'\b(\d{4}-\d{2}-\d{2})\b', message)
-    if date_m:
-        start_date = date_m.group(1)
-
-    # Fallback to today
-    if not start_date:
-        import datetime
-        start_date = datetime.date.today().isoformat()
-
-    return {"destination": destination, "start_date": start_date}
 
 
 def extract_preview(state_snapshot: dict, node_name: str) -> str:
@@ -163,81 +93,17 @@ def run_turn(message, thread_id, *, resume, expected, streaming):
     elif existing and existing.values:
         raise InvalidThread("This thread already exists. Start a new trip.")
 
-    # Accumulate state across all steps — mimics what .invoke() does internally
-    accumulated: dict = {
-        "flight_results":  "",
-        "hotel_results":   "",
-        "weather_results": "",
-        "visa_results":    "",
-        "itinerary":       "",
-        "llm_calls":       0,
-        "messages":        [],
-        # Trip entity fields — pre-populated from checkpoint for follow-ups
-        "destination":     "",
-        "origin":          "",
-        "duration_days":   0,
-        "travelers":       0,
-        "trip_start_date": "",
-    }
-
-    # Pre-populate from the checkpointer for follow-up queries so the "done"
-    # event always carries the full picture (unchanged fields included).
-    if resume:
-        for key in accumulated.keys() - {"messages", "llm_calls"}:
-            if key in existing.values:
-                accumulated[key] = existing.values[key]
-
-    # Minimal input: only new message + user_query.
-    # For existing threads the checkpointer provides all other state fields,
-    # preventing previous results from being overwritten with empty strings.
-    # For brand-new threads the router_agent detects no prior state and routes
-    # to "new_plan", which fans out to all 4 data agents exactly as before.
-    graph_input = {
-        "messages":   [HumanMessage(content=message)],
-        "user_query": message,
-    }
-
+    previous_calls = existing.values.get("llm_calls", 0) if resume else 0
+    graph_input = {"messages": [HumanMessage(content=message)], "user_query": message}
     for step in graph.stream(graph_input, config=config, stream_mode="updates"):
-        # With a parallel fan-out graph, a single step can contain updates
-        # from MULTIPLE nodes that completed concurrently.
-        # Iterate over every node in this step (usually 1, but can be >1).
+        if not streaming:
+            continue
         for node_name, state_updates in step.items():
-            # Merge updates into accumulated state.
-            # messages uses operator.add reducer → extend, not replace.
-            for key, value in state_updates.items():
-                if key == "messages":
-                    if isinstance(value, list):
-                        accumulated["messages"].extend(value)
-                    else:
-                        accumulated["messages"].append(value)
-                else:
-                    # llm_calls uses operator.add — add the increment, don't replace
-                    if key == "llm_calls":
-                        accumulated[key] = accumulated.get(key, 0) + (value or 0)
-                    elif value is not None and value != "":
-                        accumulated[key] = value
-
-            if not streaming:
-                continue
             agent_id = NODE_TO_AGENT_ID.get(node_name, node_name)
-            preview  = extract_preview(state_updates, node_name)
-
-            # Problem 7 fix: for the router node, include which agents are active
-            # so the frontend can mark skipped agents as "retained".
-            progress_data: dict = {"preview": preview}
+            progress_data = {"preview": extract_preview(state_updates, node_name)}
             if node_name == "router_agent":
-                route = state_updates.get("route", accumulated.get("route", "new_plan"))
-                ROUTE_TO_ACTIVE = {
-                    "new_plan":  ["flight", "hotel", "weather", "visa", "itinerary", "final"],
-                    "hotel":     ["hotel", "itinerary", "final"],
-                    "flight":    ["flight", "itinerary", "final"],
-                    "weather":   ["weather", "itinerary", "final"],
-                    "visa":      ["visa", "itinerary", "final"],
-                    "itinerary": ["itinerary", "final"],
-                    "summary":   ["final"],
-                }
-                progress_data["active_agents"] = ROUTE_TO_ACTIVE.get(route, ["flight", "hotel", "weather", "visa", "itinerary", "final"])
-                progress_data["route"] = route
+                progress_data["active_agents"] = active_agents(state_updates)
+                progress_data["route"] = state_updates["route"]
 
             emit({
                 "type":   "progress",
@@ -247,36 +113,12 @@ def run_turn(message, thread_id, *, resume, expected, streaming):
                 "data":   progress_data,
             })
 
-    # All nodes done — emit the full accumulated result
-    messages = accumulated["messages"]
-    final_answer = messages[-1].content if messages else ""
-
-    # Extract destination + start_date for the frontend iCal export.
-    # Problem 6 fix: use the persistent destination from state/accumulated first,
-    # only falling back to regex on the current message if still empty.
-    cal_meta = extract_calendar_meta(message)
-    dest_for_emit     = accumulated.get("destination") or cal_meta["destination"]
-    start_date_for_emit = accumulated.get("trip_start_date") or cal_meta["start_date"]
-
-    completed = checkpoint_id(graph.get_state(config))
+    snapshot = graph.get_state(config)
+    completed = checkpoint_id(snapshot)
     if not completed or completed == expected:
         raise InvalidThread("Could not confirm completed memory. Start a new trip.")
-    emit({
-        "success": True,
-        "checkpoint_id": completed,
-        "type":            "done",
-        "thread_id":       thread_id,
-        "answer":          final_answer,
-        "flight_results":  accumulated.get("flight_results", ""),
-        "hotel_results":   accumulated.get("hotel_results", ""),
-        "weather_results": accumulated.get("weather_results", ""),
-        "visa_results":    accumulated.get("visa_results", ""),
-        "itinerary":       accumulated.get("itinerary", ""),
-        "llm_calls":       accumulated.get("llm_calls", 0),
-        # Calendar export metadata (used by frontend iCal utility)
-        "destination":     dest_for_emit,
-        "start_date":      start_date_for_emit,
-    })
+    result = trip_result(snapshot.values, thread_id, previous_calls)
+    emit({"success": True, "checkpoint_id": completed, "type": "done", **result})
 
 
 def main():

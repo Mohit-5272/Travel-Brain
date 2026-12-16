@@ -19,28 +19,6 @@ from src.utils.async_utils import bump_llm_calls
 log = logging.getLogger(__name__)
 
 
-def extract_trip_length(user_query: str) -> int | None:
-    """
-    Extract number of days from user query.
-    Returns None if not explicitly mentioned (so the caller can fall back to
-    the persisted state['duration_days'] instead of hardcoding 3).
-    """
-    for pattern in [r'(\d+)\s*day', r'(\d+)-day', r'for\s+(\d+)\s+days']:
-        m = re.search(pattern, user_query.lower())
-        if m:
-            return int(m.group(1))
-    return None
-
-
-def _detect_target_day(user_query: str) -> int | None:
-    """
-    If the user is editing a specific day (e.g. "change day 3"), return the
-    day number.  Returns None when the entire itinerary should be regenerated.
-    """
-    m = re.search(r'\bday\s*(\d+)\b', user_query.lower())
-    return int(m.group(1)) if m else None
-
-
 def generate_single_day(day_num: int, total_days: int, user_query: str,
                          flight_results: str, hotel_results: str,
                          weather_results: str) -> dict:
@@ -79,55 +57,38 @@ Keep it realistic and budget-aware.
         return {'day': day_num, 'content': f"Day {day_num}: Planning in progress...", 'success': False}
 
 
-def _splice_day_into_itinerary(existing_md: str, day_num: int, new_content: str) -> str:
+def _splice_day_into_itinerary(existing_md: str, day_num: int, new_content: str) -> str | None:
     """
     Replace the section for `day_num` inside the existing itinerary markdown
     while keeping all other days intact.
 
     Itinerary format is: ## Day N\n\n<content>\n\n---\n\n
     """
-    pattern = rf'(## Day {day_num}\n\n).*?(?=\n\n---\n\n|$)'
-    replacement = rf'\g<1>{new_content}'
-    updated = re.sub(pattern, replacement, existing_md, flags=re.DOTALL)
-    # If regex didn't match (edge case), fall back to returning the new content appended
-    if updated == existing_md:
-        log.warning("_splice_day_into_itinerary: could not find Day %d in existing itinerary", day_num)
-    return updated
+    pattern = rf"(^## Day {day_num}\n\n).*?(?=\n\n---\n\n(?:## Day \d+\n|\Z)|^## Day \d+\n|\Z)"
+    updated, count = re.subn(pattern, lambda match: match[1] + new_content,
+                             existing_md, count=1, flags=re.DOTALL | re.MULTILINE)
+    return updated if count else None
 
 
 def itinerary_agent(state: TravelState):
-    user_query = state["user_query"]
-
-    # Problem 2 fix: prefer state["duration_days"] (set by router_agent on Turn 1)
-    # over re-extracting from the follow-up query to prevent reset to 3.
-    extracted_days = extract_trip_length(user_query)
-    trip_length = extracted_days or state.get("duration_days") or 3
-
-    log.info("itinerary_agent: %d-day plan (from query=%s, state=%s)",
-             trip_length, extracted_days, state.get("duration_days"))
-
-    flight_results  = state.get("flight_results", "")
-    hotel_results   = state.get("hotel_results", "")
+    trip_length = state.get("duration_days") or 3
+    user_query = state["user_query"] + "\nDestination: " + state.get("destination", "")
+    flight_results = state.get("flight_results", "")
+    hotel_results = state.get("hotel_results", "")
     weather_results = state.get("weather_results", "")
-    existing_itinerary = state.get("itinerary", "")
 
-    # Problem 9 fix: surgical single-day edit when user targets a specific day
-    target_day = _detect_target_day(user_query)
-    if target_day and existing_itinerary and 1 <= target_day <= trip_length:
-        log.info("itinerary_agent: surgical edit — regenerating Day %d only", target_day)
-        result = generate_single_day(
-            target_day, trip_length, user_query,
-            flight_results, hotel_results, weather_results,
-        )
-        if result['success']:
-            updated_md = _splice_day_into_itinerary(existing_itinerary, target_day, result['content'])
-            return {
-                "itinerary":  updated_md,
-                "messages":   [],
-                "llm_calls":  bump_llm_calls(state, 1),
-                "duration_days": trip_length,
-            }
-        # Fall through to full regeneration if the single-day call failed
+    if state["itinerary_mode"] == "edit":
+        target = state["target_day"]
+        if target is None or not 1 <= target <= trip_length:
+            return {"itinerary_warning": f"Day {target} is outside this {trip_length}-day trip. The itinerary is unchanged."}
+        result = generate_single_day(target, trip_length, user_query,
+                                     flight_results, hotel_results, weather_results)
+        if result["success"] and result["content"].strip():
+            updated = _splice_day_into_itinerary(state["itinerary"], target, result["content"])
+            if updated is not None:
+                return {"itinerary": updated, "llm_calls": 1}
+        return {"itinerary_warning": f"Could not update day {target}. The itinerary is unchanged.",
+                "llm_calls": 1}
 
     # Full regeneration path — all days in parallel
     with ThreadPoolExecutor(max_workers=5) as executor:
@@ -164,7 +125,7 @@ def itinerary_agent(state: TravelState):
     for result in results:
         itinerary_md += f"## Day {result['day']}\n\n{result['content']}\n\n---\n\n"
 
-    llm_calls = len(results)
+    llm_calls = len(results) + len(missing_days)
 
     return {
         "itinerary":     itinerary_md,

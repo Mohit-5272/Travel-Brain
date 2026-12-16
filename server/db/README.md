@@ -20,6 +20,17 @@ A browser session owns up to five saved plans. Tabs in the same browser profile 
 
 Set `PHASE2_TEST_URL` to a disposable loopback PostgreSQL database with permission to create databases and schemas. Keep tracing disabled. The tests skip database checks when this variable is absent.
 
-- `node --test server/test/trips.test.js` creates and removes its own database. It exercises real Express routes and sessions with a simulated planner.
+- `node --test server/test/trips.test.js server/test/travel.test.js` runs each suite against its own temporary database. The travel test runs the built-in Python bridge with synthetic providers. Install the project virtual environment with `uv sync` first.
 - `python -m unittest discover -s tests` uses a temporary schema, a real LangGraph PostgresSaver and a deterministic graph.
 - `npm --prefix client test -- src/App.test.jsx` verifies client behavior using simulated HTTP responses and EventSource.
+
+### Optional browser scenario
+
+Build the UI with `npm --prefix client run build`. Make `playwright-core` available to Node, for example via `NODE_PATH` pointing to a temporary installation's node_modules directory. Set `TRAVEL_BROWSER=msedge` for installed Edge and run `node --test server/test/travel.test.js` with the disposable URL configured. The test launches a headless browser, blocks external page requests and uses two independent cookie stores.
+
+### Release and recovery checks
+
+1. Confirm both profiles have separate histories and that Paris still has five days after a hotel update. Verify Tokyo stays unchanged. Repeat a weather check and inspect the focused answer.
+2. Watch for `[travel] save_failed`, `resume_denied` and `unexpected_itinerary`. Denied access and failed writes are expected in the negative test cases. Redact query strings at any proxy and disable tracing for synthetic tests.
+3. If routing regresses, restore the last verified session-isolated build, including the matching React build. Recheck ownership and saved data before allowing traffic. This rollback does not require reverting the ownership migration.
+4. If isolation fails, block both planning endpoints and every history route at the gateway or stop the API. Preserve writes, reproduce the issue against an isolated copy and verify the fix with both profiles. Never switch back to a shared-history version.

@@ -1,8 +1,8 @@
+import { useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from 'remark-gfm';
 import rehypeRaw from 'rehype-raw';
 import { FlightResults } from './FlightResults';
-import { WeatherResults } from './WeatherResults';
 import { ItineraryResults } from './ItineraryResults';
 import { TripSummary } from './TripSummary';
 import { TripTips } from './TripTips';
@@ -29,8 +29,8 @@ function toText(value) {
     
     return value.map(item => {
       if (typeof item === 'object' && item !== null) {
-        if (item.name && item.why) {
-          let text = `### ${item.name}\n\n${item.why}`;
+        if (item.name && (item.why || item.summary)) {
+          let text = `### ${item.name}\n\n${item.why || item.summary}`;
           if (item.price_per_night_usd) text += `\n\n**Price**: $${item.price_per_night_usd}/night`;
           if (item.url) text += `\n\n[View details →](${item.url})`;
           return text;
@@ -41,7 +41,7 @@ function toText(value) {
   }
   
   if (typeof value === "object") {
-    if (value.current && value.daily) {
+    if (value.current || Array.isArray(value.daily)) {
       let md = '';
       
       if (value.current && value.current.city) {
@@ -64,7 +64,7 @@ function toText(value) {
         });
       }
       
-      return md;
+      return md || "Weather information is currently unavailable.";
     }
     
     const keys = Object.keys(value);
@@ -137,11 +137,34 @@ function ResultSection({ title, jsonData, markdownData, Component, emptyText }) 
   return <section className="result-section"><h2>{title}</h2><MdBlock source={markdownData} emptyText={emptyText} /></section>;
 }
 
+// Keep one complete snapshot for export and restoration. Show only the
+// requested sections in chat unless the reader opens the entire snapshot.
+function planOverview(result) {
+  let text = toText(result.answer);
+  if (result.itinerary) text = text.replace(result.itinerary.trim(), "");
+  if (result.flight_results) text = text.replace("## Flights\n\n" + result.flight_results.trim(), "");
+  return text.trim();
+}
+
+function daySection(markdown, day) {
+  const sections = markdown.split(/(?=^## Day \d+\b)/m);
+  return sections.find(section => section.startsWith("## Day " + day + "\n"));
+}
+
 export function ResultCard({ result, query }) {
+  const [expanded, setExpanded] = useState(false);
+  const turn = result.turn;
+  const followUp = Boolean(turn?.route && turn.route !== "new_plan");
+  const full = !followUp || expanded;
+  const show = name => full || turn.research.includes(name);
+  const overview = full || turn.route === "summary" ? planOverview(result) : "";
+  const schedule = full || turn.itinerary === "rebuild" ? result.itinerary
+    : turn.itinerary === "edit" && !result.itinerary_warning
+      ? daySection(result.itinerary || "", turn.day) : "";
+  const budget = !full && (show("hotel") || show("flight"))
+    ? planOverview(result).match(/## Estimated Budget[\s\S]*?(?=\n---|$)/)?.[0] : "";
+
   const data = { ...result, __query: query };
-  const hasFlightJSON = tryParseJSON(result.flight_results_json);
-  const hasWeatherJSON = tryParseJSON(result.weather_results_json);
-  const hasItineraryJSON = tryParseJSON(result.itinerary_json);
   const hasSummaryJSON = tryParseJSON(result.summary_json);
   const hasTipsJSON = tryParseJSON(result.tips_json);
 
@@ -175,7 +198,7 @@ export function ResultCard({ result, query }) {
         </div>
         <div className="card-title">
           <strong>TravelBrain AI</strong>
-          <small>Plan ready</small>
+          <small>{full ? "Trip plan" : "Follow-up"}{result.destination && " · " + result.destination}</small>
         </div>
         <div className="card-tools">
           <button className="icon-btn sm" type="button" title="Copy plan" onClick={() => copyPlan(data)}>
@@ -212,14 +235,26 @@ export function ResultCard({ result, query }) {
         </div>
       </div>
       <div className="card-body">
-        <MdBlock source={result.answer} emptyText="The agent returned an empty response." />
-        {hasSummaryJSON && <section className="result-section"><h2>Trip Summary</h2><TripSummary data={hasSummaryJSON} /></section>}
-        {(result.flight_results || result.flight_results_json) && <ResultSection title="✈️ Flights" jsonData={result.flight_results_json} markdownData={result.flight_results} Component={FlightResults} emptyText="No flight data available." />}
-        {result.hotel_results && <ResultSection title="🏨 Hotels" jsonData={result.hotel_results} markdownData={result.hotel_results} Component={HotelResults} emptyText="No hotel data available." />}
-        {result.weather_results && <section className="result-section"><h2>☁️ Weather Forecast</h2><MdBlock source={result.weather_results} emptyText="No weather data available." /></section>}
-        {result.visa_results && <section className="result-section"><h2>🛂 Visa & Entry Requirements</h2><VisaResults data={result.visa_results} /></section>}
-        {(result.itinerary || result.itinerary_json) && <ResultSection title="📅 Your Itinerary" jsonData={result.itinerary_json} markdownData={result.itinerary} Component={ItineraryResults} emptyText="No itinerary data available." />}
-        {hasTipsJSON && <section className="result-section"><h2>💡 Travel Tips</h2><TripTips data={hasTipsJSON} /></section>}
+        {overview && <MdBlock source={overview} />}
+        {full && hasSummaryJSON && <section className="result-section"><h2>Trip Summary</h2><TripSummary data={hasSummaryJSON} /></section>}
+        {!full && result.itinerary_warning && <p className="turn-warning" role="status">{result.itinerary_warning}</p>}
+        {show("weather") && (result.weather_results || !full) && (
+          <section className="result-section"><h2>☁️ Weather Forecast</h2>
+            <MdBlock source={result.weather_results} emptyText="Weather information is currently unavailable." />
+          </section>
+        )}
+        {show("flight") && (result.flight_results || result.flight_results_json || !full) && <ResultSection title="✈️ Flights" jsonData={result.flight_results_json} markdownData={result.flight_results} Component={FlightResults} emptyText="No flight data available." />}
+        {show("hotel") && (result.hotel_results || !full) && <ResultSection title="🏨 Hotels" jsonData={result.hotel_results} markdownData={result.hotel_results} Component={HotelResults} emptyText="No hotel data available." />}
+        {show("visa") && (result.visa_results || !full) && <section className="result-section"><h2>🛂 Visa & Entry Requirements</h2><VisaResults data={result.visa_results} /></section>}
+        {(schedule || (full && result.itinerary_json)) && <ResultSection title={full || turn.itinerary === "rebuild" ? "📅 Your Itinerary" : "📅 Updated day"} jsonData={full ? result.itinerary_json : null} markdownData={schedule} Component={ItineraryResults} emptyText="No itinerary data available." />}
+        {budget && <MdBlock source={budget} />}
+        {full && hasTipsJSON && <section className="result-section"><h2>💡 Travel Tips</h2><TripTips data={result.tips_json} /></section>}
+        {followUp && (
+          <button type="button" className="btn btn-soft btn-sm turn-toggle" aria-expanded={expanded}
+                  onClick={() => setExpanded(value => !value)}>
+            {expanded ? "Show only this update" : "View full trip plan"}
+          </button>
+        )}
       </div>
     </article>
   );

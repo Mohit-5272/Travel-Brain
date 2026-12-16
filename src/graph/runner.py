@@ -1,10 +1,11 @@
 """Entry point the API layer calls to run one travel planning request."""
 
 import uuid
+from datetime import date
 
 from src.config.session import require
 from src.graph.graph import get_travel_graph
-from src.graph.state import initial_state
+from langchain_core.messages import HumanMessage
 
 
 def run_travel_agent(user_input: str, thread_id: str | None = None) -> dict:
@@ -21,21 +22,32 @@ def run_travel_agent(user_input: str, thread_id: str | None = None) -> dict:
         }
     }
 
-    result = get_travel_graph().invoke(
-        initial_state(user_input),
-        config=config,
-    )
+    graph = get_travel_graph()
+    previous = graph.get_state(config)
+    before = previous.values.get("llm_calls", 0) if previous else 0
+    result = graph.invoke({"messages": [HumanMessage(content=user_input)], "user_query": user_input},
+                          config=config)
+    return trip_result(result, thread_id, before)
 
-    final_answer = result["messages"][-1].content
 
+def trip_result(state, thread_id, previous_calls):
+    """Read the completed state so skipped fields persist and explicit clears take effect."""
+    messages = state.get("messages", [])
     return {
         "thread_id": thread_id,
-        "answer": final_answer,
-        "flight_results": result.get("flight_results", ""),
-        "hotel_results": result.get("hotel_results", ""),
-        "weather_results": result.get("weather_results", ""),
-        "itinerary": result.get("itinerary", ""),
-        "llm_calls": result.get("llm_calls", 0),
+        "turn": {
+            "route": state.get("route", ""),
+            "research": state.get("research_agents", []),
+            "itinerary": state.get("itinerary_mode", "preserve"),
+            "day": state.get("target_day"),
+        },
+        "answer": state.get("answer") or (messages[-1].content if messages else ""),
+        **{key: state.get(key, "") for key in (
+            "flight_results", "hotel_results", "weather_results", "visa_results",
+            "itinerary", "destination", "itinerary_warning",
+        )},
+        "start_date": state.get("trip_start_date") or date.today().isoformat(),
+        "llm_calls": state.get("llm_calls", 0) - previous_calls,
     }
 
 

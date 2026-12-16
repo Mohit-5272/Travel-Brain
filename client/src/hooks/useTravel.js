@@ -21,75 +21,22 @@ const INITIAL_AGENTS = [
  */
 const PARALLEL_AGENT_IDS = new Set(["flight", "hotel", "weather", "visa"]);
 
-/**
- * Update agent status and advance the pipeline correctly.
- *
- * Router phase:
- *   - When router finishes, mark data agents (or whichever subset ran) as "running"
- *
- * Parallel phase (flight/hotel/weather/visa):
- *   - Mark the completed agent "done"
- *   - Only start "itinerary" once ALL active parallel agents are done
- *
- * Sequential phase (itinerary → final):
- *   - When itinerary finishes, start final
- */
-function updateAgents(prev, agentId, status, preview, errorMsg, activeAgents = null) {
-  // 1. Mark the completed agent (ensure preview is strictly string or null, never an object)
-  const previewText = typeof preview === "string" ? preview : (preview?.preview || null);
-  const updated = prev.map((a) =>
-    a.id === agentId
-      ? { ...a, status, preview: previewText, error: errorMsg || null }
-      : a
-  );
-
-  if (status !== "done") return updated;
-
-  // 2. Router done → start data agents that are still "waiting"
-  //    Problem 7 fix: if active_agents is provided by the backend, mark agents
-  //    NOT in the active list as "retained" (skipped this turn, preserved from prior).
-  //    If no active_agents info, fall back to marking all parallel agents as running.
-  if (agentId === "router") {
-    const activeSet = activeAgents ? new Set(activeAgents) : null;
-    return updated.map((a) => {
-      if (!PARALLEL_AGENT_IDS.has(a.id) || a.status !== "waiting") return a;
-      if (activeSet) {
-        return activeSet.has(a.id)
-          ? { ...a, status: "running" }
-          : { ...a, status: "retained", preview: "Preserved from previous turn" };
-      }
-      return { ...a, status: "running" };
-    });
-  }
-
-  // 3. Parallel phase complete? Start itinerary once all running parallel agents are done
-  if (PARALLEL_AGENT_IDS.has(agentId)) {
-    // "retained" agents count as resolved (not running) — only wait for truly active ones
-    const activePar = updated.filter(
-      (a) => PARALLEL_AGENT_IDS.has(a.id) && a.status !== "waiting" && a.status !== "retained"
-    );
-    const allParallelDone = activePar.length > 0 && activePar.every((a) => a.status === "done");
-
-    if (allParallelDone) {
-      return updated.map((a) =>
-        a.id === "itinerary" && a.status === "waiting"
-          ? { ...a, status: "running" }
-          : a
-      );
+// The router supplies the actual work for this turn. Research runs in
+// parallel, then any remaining sequential steps run in display order.
+function updateAgents(prev, agentId, preview, activeAgents) {
+  const active = activeAgents && new Set(activeAgents);
+  const updated = prev.map(agent => {
+    if (agent.id === agentId) return { ...agent, status: "done", preview };
+    if (agentId === "router" && active && !active.has(agent.id)) {
+      return { ...agent, status: "retained", preview: "Preserved from previous turn" };
     }
-    return updated;
-  }
-
-  // 4. Itinerary done → start final
-  if (agentId === "itinerary") {
-    return updated.map((a) =>
-      a.id === "final" && a.status === "waiting"
-        ? { ...a, status: "running" }
-        : a
-    );
-  }
-
-  return updated;
+    return agent;
+  });
+  const waiting = updated.filter(a => a.status === "waiting");
+  if (updated.some(a => a.status === "running") || !waiting.length) return updated;
+  const research = waiting.filter(a => PARALLEL_AGENT_IDS.has(a.id));
+  const next = research.length ? research : [waiting[0]];
+  return updated.map(a => next.includes(a) ? { ...a, status: "running" } : a);
 }
 
 export function useTravel() {
@@ -225,7 +172,7 @@ export function useTravel() {
             const preview = data.data?.preview || null;
             const activeAgents = data.data?.active_agents || null;
             setAgents((prev) =>
-              updateAgents(prev, data.agent, "done", preview, null, activeAgents)
+              updateAgents(prev, data.agent, preview, activeAgents)
             );
           }
 
@@ -245,6 +192,8 @@ export function useTravel() {
             const fullResult = {
               success:         true,
               thread_id:       data.thread_id,
+              turn:            data.turn,
+              itinerary_warning: data.itinerary_warning || "",
               answer:          data.answer || "",
               flight_results:  data.flight_results || "",
               hotel_results:   data.hotel_results || "",

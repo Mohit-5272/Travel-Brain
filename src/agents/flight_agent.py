@@ -34,7 +34,9 @@ async def _fetch_aviation_data():
 def flight_agent(state: TravelState):
     log.debug("Inside flight_agent")
 
-    query = state["user_query"]
+    query = (f"{state['user_query']}\nOrigin: {state.get('origin', '')}"
+             f"\nDestination: {state.get('destination', '')}\nStart: {state.get('trip_start_date', '')}"
+             f"\nDays: {state.get('duration_days', 0)}")
 
     try:
         airports, airlines = asyncio.run(_fetch_aviation_data())

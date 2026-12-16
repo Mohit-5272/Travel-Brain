@@ -63,21 +63,17 @@ export default function App() {
     }
   }
 
-  const conversationRef = useRef(null);
+  const latestQuestion = useRef(null);
 
   const hasMessages = messages.length > 0;
 
-  // ─── Scroll to bottom ───────────────────────
+  // Anchor the latest question and the beginning of its answer, even when
+  // the loading panel is replaced with a much taller result.
   useEffect(() => {
-    if (conversationRef.current) {
-      const frame = requestAnimationFrame(() => {
-        conversationRef.current.scrollTo({
-          top: conversationRef.current.scrollHeight,
-          behavior: "smooth",
-        });
-      });
-      return () => cancelAnimationFrame(frame);
-    }
+    const frame = requestAnimationFrame(() => {
+      latestQuestion.current?.scrollIntoView?.({ block: "start", behavior: "smooth" });
+    });
+    return () => cancelAnimationFrame(frame);
   }, [messages]);
 
   // ─── Send message ───────────────────────────
@@ -179,7 +175,7 @@ export default function App() {
           </header>
 
           {/* conversation area */}
-          <div className="conversation" ref={conversationRef}>
+          <div className="conversation">
             {/* Hero — shown when no messages */}
             {!hasMessages && (
               <Hero onSend={handleSend} />
@@ -188,12 +184,13 @@ export default function App() {
             {/* Messages */}
             <div className="messages">
               {messages.map((msg, i) => (
-                <div key={i} className={`msg${msg.type === "user" ? " msg-user" : ""}`}>
+                <div key={i} ref={msg.type === "user" && i === messages.length - 2 ? latestQuestion : null}
+                     className={`msg${msg.type === "user" ? " msg-user" : ""}`}>
                   {msg.type === "user" && (
                     <div className="bubble-user">{msg.data}</div>
                   )}
                   {msg.type === "result" && (
-                    <ResultCard result={msg.data} query={msg.query} />
+                    <ResultCard key={msg.data.save_id || msg.data.thread_id} result={msg.data} query={msg.query} />
                   )}
                   {msg.type === "error" && (
                     <ErrorCard
@@ -204,7 +201,7 @@ export default function App() {
                   {msg.type === "loading" && (
                     <>
                       {/* agents is live from the SSE stream — updates per node */}
-                      <AgentPanel agents={agents} onRetry={() => {}} />
+                      <AgentPanel agents={agents} />
                       <ProgressCard agents={agents} />
                     </>
                   )}

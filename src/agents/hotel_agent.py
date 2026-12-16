@@ -192,7 +192,11 @@ def hotel_agent(state: TravelState):
     query = HOTEL_SEARCH_QUERY.format(user_query=anchored_query)
 
     # 1. Fetch raw results from Tavily MCP
-    hotel_results_raw = run_async(tavily_mcp_search(query))
+    try:
+        hotel_results_raw = run_async(tavily_mcp_search(query))
+    except Exception as exc:
+        log.warning("Hotel lookup failed: %s", exc)
+        return {"hotel_results": "Hotel information unavailable."}
     hotel_results     = unwrap(hotel_results_raw)
 
     # 2. Try LLM-based structured extraction first

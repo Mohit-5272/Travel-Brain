@@ -3,7 +3,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/status-active-success.svg" alt="Status">
   <img src="https://img.shields.io/badge/python-3.11+-blue.svg" alt="Python">
-  <img src="https://img.shields.io/badge/node-18+-green.svg" alt="Node.js">
+  <img src="https://img.shields.io/badge/node-22.12+-green.svg" alt="Node.js">
   <img src="https://img.shields.io/badge/react-19-61dafb.svg" alt="React 19">
   <img src="https://img.shields.io/badge/langgraph-multi--agent-orange.svg" alt="LangGraph">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue.svg" alt="License"></a>
@@ -12,8 +12,8 @@
 ---
 
 <p align="center">
-  A production-ready multi-agent AI travel planner built with LangGraph and React 19.<br>
-  Describe your trip in plain English and get comprehensive plans with flights, hotels, weather, visa requirements, and day-by-day itineraries — researched in parallel by 7 specialized AI agents, with full multi-turn conversational follow-ups.
+  A multi-agent AI travel planner built with LangGraph and React 19.<br>
+  Describe your trip in plain English and get comprehensive plans with flights, hotels, weather, visa requirements, and day-by-day itineraries — planned by seven agents with four parallel research tasks, with full multi-turn conversational follow-ups.
 </p>
 
 ## 📝 Table of Contents
@@ -31,7 +31,7 @@
 
 ## 🧐 About <a name = "about"></a>
 
-TravelBrain AI is a production-ready, multi-agent travel planning system that transforms the tedious process of trip research into a single conversational experience. Instead of juggling multiple browser tabs for flights, hotels, weather, visa rules, and itinerary planning, you describe your trip naturally and **7 specialized AI agents** collaborate to deliver a complete plan.
+TravelBrain AI is a multi-agent travel planning system that transforms the tedious process of trip research into a single conversational experience. Instead of juggling multiple browser tabs for flights, hotels, weather, visa rules, and itinerary planning, you describe your trip naturally and **7 specialized AI agents** collaborate to deliver a complete plan.
 
 The system features a **Router Agent** that intelligently dispatches work to the right agents, **4 data agents that run in parallel** (true concurrent fan-out), and **full multi-turn follow-up support** so you can refine any part of your plan without starting over.
 
@@ -40,109 +40,34 @@ The system features a **Router Agent** that intelligently dispatches work to the
 | 0 | 🧭 **Router Agent** | Always (first) | Extracts entities (destination, origin, duration, travelers, start date), detects destination switches, selects the optimal route, persists all extracted data into shared state |
 | 1 | 🛫 **Flight Agent** | Parallel | Airport identification, airline recommendations, route analysis via AviationStack MCP |
 | 2 | 🏨 **Hotel Agent** | Parallel | Accommodation web search with destination anchoring via Tavily MCP |
-| 3 | 🌤️ **Weather Agent** | Parallel | Current conditions + 5-day forecasts aggregated from 3-hourly data via OpenWeather MCP |
+| 3 | Weather Agent | Parallel | Current conditions and available forecast intervals from OpenWeather |
 | 4 | 🛂 **Visa Agent** | Parallel | Visa requirements, entry rules, and travel advisories via Tavily MCP |
 | 5 | 🗺️ **Itinerary Agent** | Sequential (fan-in) | Day-by-day activity planning via `ThreadPoolExecutor`; supports surgical single-day editing |
 | 6 | 📋 **Final Agent** | Sequential | 1 LLM call for trip summary; pure-Python budget estimation; full plan assembly |
 
 **Key capabilities:**
 
-- ✅ **Multi-turn conversations** — refine flights, hotels, weather, visa, or specific itinerary days with natural follow-up messages; skipped agents show a **✓ Retained** badge
-- ✅ **Smart routing** — Router Agent reads the last 4 message turns and detects destination switches; a hotel-only follow-up costs just 2 LLM calls instead of 8
-- ✅ **Surgical day editing** — `"Change day 3"` replaces only that day's markdown; all other days are untouched
-- ✅ **Visa & entry requirements** — 4th parallel agent searches visa type, documents, processing time, and travel advisories for your specific origin → destination pair
-- ✅ **Saved trips sidebar** — up to 5 trips stored in PostgreSQL (UPSERT on `thread_id`); click any card to restore a plan instantly without re-running agents
-- ✅ **iCal / .ics export** — download your itinerary to Apple Calendar, Google Calendar, or Outlook
-- ✅ **Real-time SSE streaming** — live agent progress updates arrive in the browser as each LangGraph node completes
-- ✅ **Parallel agent execution** — 4 data agents run simultaneously (saves 20–30 s vs sequential)
-- ✅ **Persistent sessions** — conversations resume where you left off using PostgreSQL checkpointing (entity fields persist across turns)
-- ✅ **Redis caching** — API responses cached with intelligent TTLs; gracefully degrades when Redis is unavailable
-- ✅ **MCP integration** — live data via Model Context Protocol (AviationStack stdio, OpenWeather stdio, Tavily HTTP)
-- ✅ **Docker-ready** — multi-stage containerized deployment with health checks
-- ✅ **Rate-limit resilience** — `RateLimitedChatGroq` auto-retries on Groq 429 errors with exact backoff
+- **Follow-ups** keep the question next to its answer. A weather check displays the forecast. A hotel update shows the hotels and revised budget. Select **View full trip plan** to see the complete snapshot.
+- **Selective editing** preserves unrelated itinerary days. A failed or out-of-range day edit leaves the prior itinerary intact.
+- **Private history** keeps the five most recently saved trips per browser session. Selecting a trip restores its saved result and conversation thread.
+- **Calendar export** uses the complete itinerary even when the current reply displays a single day.
+- **Streaming progress** marks skipped steps as Retained. Redis caching is optional.
 
 ## 🏗️ Architecture <a name = "architecture"></a>
 
-TravelBrain uses a hybrid Node.js + Python architecture:
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    React 19 Frontend                         │
-│      (Vite + React + Vanilla CSS + EventSource + SSE)        │
-└────────────────────────┬────────────────────────────────────┘
-                         │ SSE stream  /  JSON REST
-┌────────────────────────▼────────────────────────────────────┐
-│                 Express.js Server  (:5000)                    │
-│       • Session management • CORS • Health checks            │
-│       • Python child process orchestration                   │
-│         (uv run python run_agent.py  via stdin/stdout)       │
-│       • trips UPSERT (PostgreSQL via pg)                     │
-└────────────────────────┬────────────────────────────────────┘
-                         │ JSON on stdin → newline-JSON on stdout
-┌────────────────────────▼────────────────────────────────────┐
-│              Python LangGraph Backend (7 Agents)             │
-│  ┌──────────────────────────────────────────────────────┐   │
-│  │  START ──► router_agent ──► conditional fan-out       │   │
-│  │                 │                                     │   │
-│  │   "new_plan" ───┼──► flight_agent  ─┐                │   │
-│  │                 │    hotel_agent   ─┤──► itinerary   │   │
-│  │                 │    weather_agent ─┤    ──► final   │   │
-│  │                 │    visa_agent    ─┘    ──► END     │   │
-│  │   "hotel"    ───┼──► hotel_agent   ──► itinerary ... │   │
-│  │   "flight"   ───┼──► flight_agent  ──► itinerary ... │   │
-│  │   "weather"  ───┼──► weather_agent ──► itinerary ... │   │
-│  │   "visa"     ───┼──► visa_agent    ──► itinerary ... │   │
-│  │   "itinerary"───┼──────────────────► itinerary ...   │   │
-│  │   "summary"  ───┼──────────────────────────► final   │   │
-│  └──────────────────────────────────────────────────────┘   │
-│                           │                                  │
-│         ┌─────────────────┼──────────────────┐              │
-│         ▼                 ▼                  ▼              │
-│    ┌─────────┐     ┌─────────┐      ┌──────────────┐       │
-│    │Aviation │     │ Tavily  │      │ OpenWeather  │        │
-│    │Stack MCP│     │MCP (HTTP│      │  MCP (stdio)  │       │
-│    │ (stdio) │     │ hotels  │      │  weather_     │       │
-│    └─────────┘     │  +visa) │      │  server.py    │       │
-│                    └─────────┘      └──────────────┘       │
-└─────────────────────────────────────────────────────────────┘
-                         │
-            ┌────────────┴────────────┐
-            ▼                         ▼
-     ┌─────────────┐           ┌──────────┐
-     │  PostgreSQL │           │  Redis   │
-     │(Checkpointer│           │ (Cache)  │
-     │ + Trips DB) │           └──────────┘
-     └─────────────┘
+```text
+React → Express session and ownership check → Python → LangGraph router
+                                                       ├─ Selected research in parallel
+                                                       ├─ Optional day edit or rebuild
+                                                       └─ One final summary and budget
+React ← Save acknowledgement ← PostgreSQL snapshot ← Completed checkpoint
 ```
 
-**Component breakdown:**
+The browser first requests `GET /api/trips` to establish its session. Express creates a thread for a new trip. A follow-up requires a matching owner, database configuration and saved checkpoint. Busy, unavailable and stale threads cannot overwrite the saved plan.
 
-- **Client** (`/client`): Vite-powered React 19 SPA. Key components: `AgentPanel` (7-agent live dashboard), `TripSidebar` (saved trips), `ResultCard`, `FlightResults`, `WeatherResults`, `ItineraryResults`, `TripSummary`, `TripTips`, `WorldMapBackground`, `FlightPathAnimation`. Hooks: `useTravel`, `useTheme`.
-- **Server** (`/server`): Express.js v5 backend handling sessions (`express-session`), spawning Python agents via `pythonRunner.js`, and PostgreSQL trips UPSERT via `server/db/trips.js`. API routes: `/api/travel`, `/api/trips`, `/health`.
-- **Python Backend** (`/src`): LangGraph StateGraph with 7 specialized agents, two local stdio MCP servers (AviationStack, OpenWeather) and one remote HTTP server (Tavily), plus Redis caching and PostgreSQL checkpointing.
-- **Database**: PostgreSQL for LangGraph checkpoints (conversation state + entity field persistence across turns) and the trips sidebar table.
-- **Cache**: Redis for API response caching with configurable TTLs per resource type.
+Both `POST /api/travel` and `GET /api/travel/stream` accept `message` and an optional `thread_id`. The streaming route sends `progress` and `done` before confirming persistence with `trip_saved` or `trip_save_failed`. The JSON route returns `saved`. When acknowledgement is lost, **Check again** verifies the exact saved turn without submitting another plan.
 
-**Data flow (streaming mode):**
-
-1. User submits a travel request through the React UI
-2. Browser opens a **Server-Sent Events** connection to `GET /api/travel/stream`
-3. Express spawns `run_agent.py` via `uv run python` and sends JSON on stdin
-4. `run_agent.py` pre-populates entity fields from the previous PostgreSQL checkpoint, then calls `graph.stream()`
-5. **Router Agent** runs first — extracts entities, detects destination switches, selects route
-6. LangGraph executes the conditional fan-out: for `new_plan`, **flight, hotel, weather, visa agents run in parallel**
-7. Each completed node emits one JSON line on stdout → forwarded as an SSE event → live UI update
-8. Itinerary agent runs after all active parallel agents finish (fan-in), generating days in parallel via `ThreadPoolExecutor`
-9. Final agent makes **1 LLM call** for a trip summary; budget is computed with pure Python
-10. A final `{ type: "done" }` SSE event delivers the complete plan; Node auto-saves the trip to PostgreSQL
-
-**LLM call count:**
-
-| Scenario | LLM calls |
-|---|---|
-| New 5-day plan | ~8 (1 router + 1 flight + 5 itinerary days + 1 final) |
-| Follow-up: hotels only | ~2 (1 router + 1 final) |
-| Follow-up: change day 3 | ~2 (1 router + 1 itinerary day) |
+The itinerary step runs only for new plans, rebuilds and edits. For a hotel-only request the typical model work is hotel extraction and a final summary. Ambiguous routing, retries and provider failures affect the count. No day generation is needed for a research-only request.
 
 ## ✨ Features <a name = "features"></a>
 
@@ -170,7 +95,7 @@ TravelBrain uses a hybrid Node.js + Python architecture:
 - ✂️ **Surgical day editing** — `_splice_day_into_itinerary()` regex-replaces only the targeted `## Day N` section in existing markdown; all other days untouched
 - 📡 **SSE streaming** — real-time agent progress delivered via Server-Sent Events; `{ type: "progress" }` per node; `active_agents` list drives retained-vs-running UI logic
 - 💾 **Persistent state** — LangGraph checkpointer saves full `TravelState` to PostgreSQL per `thread_id`
-- 🗂️ **Trips UPSERT** — `server/db/trips.js` UPSERTs on `thread_id`; prunes to 5 trips per session automatically
+- **Session persistence** uses PostgreSQL for encrypted session data, owner-scoped trip snapshots and LangGraph checkpoints.
 - 🚀 **Redis caching** — configurable TTLs per resource type (airports: 7d, hotels: 6h, visa: 6h, weather: 10m)
 - 🐳 **Docker deployment** — multi-stage build with non-root user
 - 🏥 **Health checks** — `/health` endpoint for container orchestration
@@ -183,7 +108,7 @@ TravelBrain uses a hybrid Node.js + Python architecture:
 ### Prerequisites
 
 - **Python 3.11+**
-- **Node.js 18+** and **npm**
+- **Node.js 22.12+** and **npm** for the Vite client
 - **[uv](https://docs.astral.sh/uv/)** — Python package manager
 - **PostgreSQL** — local or cloud ([Neon](https://neon.tech/), [Render](https://render.com/), [Supabase](https://supabase.com/))
 - **Redis** (optional) — for caching API responses
@@ -198,8 +123,8 @@ TravelBrain uses a hybrid Node.js + Python architecture:
 **1. Clone the repository**
 
 ```bash
-git clone https://github.com/KalyanM45/TravelBrain-Multi-Agent-AI-Travel-Planner.git
-cd TravelBrain-Multi-Agent-AI-Travel-Planner
+git clone https://github.com/Mohit-5272/Travel-Brain.git
+cd Travel-Brain
 ```
 
 **2. Install Python dependencies**
@@ -253,7 +178,8 @@ CACHE_ENABLED=true
 
 # ---- Server ----
 HOST=127.0.0.1
-PORT=8000
+NODE_PORT=5000
+SESSION_SECRET=replace_with_a_unique_random_secret
 ```
 
 **Environment variable reference:**
@@ -261,7 +187,10 @@ PORT=8000
 | Variable | Required | Purpose | Default |
 |---|:---:|---|---|
 | `GROQ_API_KEY` | ✅ | AI model (Groq inference) | — |
-| `DATABASE_URL` | ✅ | PostgreSQL for checkpoints + trips table | — |
+| `DATABASE_URL` | Yes | PostgreSQL for sessions, saved trips and checkpoints | — |
+| `SESSION_SECRET` | Required in production | Stable random secret shared by API instances | Random per development process |
+| `COOKIE_SECURE` | For HTTPS | Require secure session cookies | Enabled in production |
+| `TRUST_PROXY_HOPS` | For trusted proxies | Count of trusted proxy hops | Disabled |
 | `TAVILY_API_KEY` | ✅ | Hotel search + visa search via Tavily MCP | — |
 | `AVIATIONSTACK_API_KEY` | ✅ | Flight/airport data | — |
 | `OPENWEATHER_API_KEY` | ✅ | Weather forecasts | — |
@@ -270,7 +199,7 @@ PORT=8000
 | `CACHE_ENABLED` | ❌ | Enable/disable Redis caching | `true` |
 | `CACHE_RECONNECT_SECONDS` | ❌ | Seconds before retrying failed Redis | `60` |
 | `HOST` | ❌ | Server bind address | `127.0.0.1` |
-| `PORT` | ❌ | Express server port | `8000` |
+| `NODE_PORT` or `PORT` | Optional | Express port. `NODE_PORT` takes precedence. | `5000` |
 | `APP_PORT` | ❌ | Host-side port for Docker Compose | `8000` |
 | `LANGCHAIN_TRACING_V2` | ❌ | LangSmith tracing (optional) | — |
 | `LANGCHAIN_API_KEY` | ❌ | LangSmith API key (optional) | — |
@@ -288,19 +217,9 @@ PORT=8000
 
 **5. Setup PostgreSQL database**
 
-Create a database for LangGraph checkpoints and the trips table. If using local PostgreSQL:
+Point `DATABASE_URL` at a PostgreSQL database. For a local instance without TLS use `?sslmode=disable`. On a fresh database the application role needs permission to create tables.
 
-```bash
-psql -U postgres
-CREATE DATABASE travelbrain;
-CREATE USER travelbrain WITH PASSWORD 'your_password';
-GRANT ALL PRIVILEGES ON DATABASE travelbrain TO travelbrain;
-\q
-```
-
-Then set `DATABASE_URL=postgresql://travelbrain:your_password@localhost:5432/travelbrain`
-
-The LangGraph checkpointer and trips table are both created automatically on first run.
+**Existing installations** must follow the [database rollout guide](server/db/README.md) before starting against a legacy table. Pause writes and make a backup first. The migration archives old records that have no verified owner. They are never assigned to the first visitor. A migrated installation can start normally.
 
 **6. Build the frontend**
 
@@ -323,7 +242,7 @@ The Express server will:
 - Serve the React build from `client/dist`
 - Listen on `http://127.0.0.1:5000`
 - Spawn Python agents via `uv run python run_agent.py` for each request
-- Create the `trips` table in PostgreSQL on startup
+- Verify the owned trips and session schema before accepting requests
 
 **8. Access the application**
 
@@ -352,13 +271,7 @@ This starts:
 - **app** — TravelBrain Python/Express backend (port 8000)
 - **redis** — Cache server (port 6379)
 
-For local PostgreSQL via Docker:
-
-```bash
-docker compose --profile local-db up -d
-```
-
-Then set `DATABASE_URL=postgresql://travelbrain:travelbrain@localhost:5432/travelbrain?sslmode=disable`
+This Compose configuration expects a separately provisioned PostgreSQL database. Supply its container-accessible URL and a stable session secret. For HTTPS set `COOKIE_SECURE=true` and configure trusted proxy hops for the actual network.
 
 ## 🚀 Deployment <a name = "deployment"></a>
 
@@ -380,7 +293,7 @@ Render will build the Docker image, bind to port 10000 (override with `PORT`), a
 
 **Frontend on Vercel:**
 
-1. Update `vercel.json` with your Render API URL:
+1. The checked-in `vercel.json` references a missing `scripts/build-frontend.sh`. Before deploying, configure a client build with `npm ci --prefix client && npm --prefix client run build` and output directory `client/dist`. Point both API and health rewrites at the same verified backend. Example API rewrite
 
 ```json
 {
@@ -408,6 +321,10 @@ TAVILY_API_KEY=tvly-xxxxxxxxxxxxx
 AVIATIONSTACK_API_KEY=xxxxxxxxxxxxx
 OPENWEATHER_API_KEY=xxxxxxxxxxxxx
 REDIS_URL=redis://:password@redis-host:6379
+NODE_ENV=production
+SESSION_SECRET=replace_with_a_unique_random_secret
+COOKIE_SECURE=true
+HOST=0.0.0.0
 PORT=10000
 ```
 
@@ -508,11 +425,11 @@ Both the LangGraph checkpointer tables and the `trips` table are created automat
 
 3. **Review your plan**
 
-   Results are organized into tabs:
+The full result card contains these sections
    - **Plan**: Executive summary with budget breakdown
    - **Flights**: Airports, airlines, estimated costs
    - **Hotels**: Accommodation recommendations with links
-   - **Weather**: 5-day forecast with travel advice
+- **Weather** with current conditions and available forecast data
    - **Visa**: Entry requirements, visa type, advisories
    - **Itinerary**: Day-by-day activity schedule
 
@@ -527,36 +444,23 @@ Both the LangGraph checkpointer tables and the `trips` table are created automat
 
 ### Multi-Turn Follow-ups
 
-After your first plan, ask follow-up questions in the same conversation — TravelBrain carries your trip context forward automatically:
+| Request | Research | Days shown or changed |
+| --- | --- | --- |
+| Find cheaper hotels | Hotels | None. The reply includes the updated budget. |
+| What is the weather in Paris? | Weather | None. The forecast appears under the question. |
+| Change day 3 | None | Only day 3 |
+| Find cheaper hotels and update day 2 | Hotels | Only day 2 |
+| Rebuild the itinerary | Reuse prior research | All days |
+| Switch to Tokyo or change the trip length | All four providers | All days |
+| Summarize this trip | None | No changes |
 
-```
-What about more budget-friendly hotels?
-```
-→ Runs only the **Hotel Agent**; all other results retained.
-
-```
-Change day 3 to focus on food and markets
-```
-→ Runs only **Itinerary Agent** with surgical day-3 splice; days 1, 2, 4, 5+ untouched.
-
-```
-Do I need a visa from the UK?
-```
-→ Runs only the **Visa Agent** with your destination preserved from state.
-
-```
-What's the weather like in late March?
-```
-→ Runs only **Weather Agent**; city is auto-resolved from persisted state.
-
-Skipped agents show a **✓ Retained** badge and preserve their previous output.
+The router runs first and the final agent assembles the plan once. **Retained** identifies skipped steps. Every successful follow-up updates the same history card.
 
 ### Saved Trips Sidebar
 
-- **View history**: All trips (up to 5) appear in the left sidebar
-- **Resume a trip**: Click any trip card to instantly restore the full plan — no agents re-run
-- **Follow-ups update the same card**: The sidebar uses UPSERT on `thread_id`, so follow-up queries refresh the existing card instead of creating a duplicate
-- **Start fresh**: Click **New trip** to begin a new planning session
+A browser session keeps its five most recently saved trips. Tabs sharing the cookie share history. Another browser profile starts with separate history. Select a card to reopen its latest question and snapshot after a reload. **New trip** clears the active conversation and keeps saved cards.
+
+The session expires after 12 hours of inactivity. Clearing the cookie or losing the session ends access to its history. Deleting or pruning a card prevents further API access to its thread. LangGraph checkpoint data remains under a separate retention policy.
 
 ### Calendar Export
 
@@ -592,7 +496,7 @@ If you prefer structured input:
 ├── server/                  # Express.js v5 backend
 │   ├── routes/              # travel.js, trips.js, health.js
 │   ├── middleware/          # CORS, sessions
-│   ├── db/                  # trips.js (PostgreSQL UPSERT, prune to 5)
+│   ├── db/                  # Session-owned trip storage, migration and rollout guide
 │   ├── services/            # pythonRunner.js (child process bridge)
 │   └── index.js             # Entry point
 ├── src/                     # Python LangGraph backend
@@ -638,122 +542,31 @@ Open `http://localhost:5173`. API requests and SSE streams are automatically pro
 
 ### Testing
 
-**Frontend tests (Vitest + React Testing Library):**
+Run from the repository root after installing both npm projects and running `uv sync`. Set `PHASE2_TEST_URL` to an isolated loopback PostgreSQL instance with database and schema creation privileges. Disable tracing. Database suites skip when this variable is absent.
 
-```bash
-cd client
-npm test              # Run once
-npm run test:watch    # Watch mode
-npm run test:ui       # UI dashboard
+```sh
+npm --prefix client test
+npm --prefix client run build
+node --test server/test/trips.test.js server/test/travel.test.js
+uv run python -m unittest discover -s tests -v
 ```
 
-**Python (manual testing):**
-
-```bash
-# Test the agent graph directly
-uv run python -m src.graph.runner
-
-# Test via stdin bridge (simulates Node.js)
-echo '{"message":"Plan a trip to Paris"}' | uv run python run_agent.py
-
-# Test a follow-up (with thread_id from a previous run)
-echo '{"message":"What about cheaper hotels?","thread_id":"user_abc123"}' | uv run python run_agent.py
-```
+The HTTP scenario uses synthetic Paris and Tokyo trips, real Python workers and PostgreSQL, and deterministic provider responses. It checks session separation, checkpoint restoration, one saved update, unchanged itinerary days and a weather follow-up. See [the verification and rollback steps](server/db/README.md).
 
 ### Adding a New Agent
 
-1. **Create agent file** in `src/agents/`:
-
-```python
-# src/agents/your_agent.py
-from src.graph.state import TravelState
-from langchain_core.messages import AIMessage
-
-def your_agent(state: TravelState):
-    # Your logic here
-    return {
-        "your_result": "...",
-        "messages": [AIMessage(content="Done")],
-    }
-```
-
-2. **Update state** in `src/graph/state.py`:
-
-```python
-class TravelState(TypedDict):
-    # ... existing fields
-    your_result: str
-```
-
-3. **Update graph** in `src/graph/graph.py` — add node and wire conditional edges:
-
-```python
-graph.add_node("your_agent", your_agent)
-
-# Add to router's conditional dispatch:
-graph.add_conditional_edges("router_agent", _route_decision, {
-    # ...existing routes...
-    "your_route": "your_agent",
-})
-graph.add_edge("your_agent", "itinerary_agent")
-```
-
-4. **Update the router** in `src/agents/router_agent.py` — add keyword matching and LLM instruction for the new route.
-
-5. **Test**:
-
-```bash
-uv run python -m src.graph.runner
-```
+Register the agent in `src/graph/graph.py` and its result in `src/graph/state.py`. Extend the routing rules, progress event mapping and React agent list. Check both skipped and active cases. Parallel research must converge on the requested itinerary action or the final summary exactly once.
 
 ### Shared Graph State
 
-All agents communicate through a single `TypedDict` that LangGraph manages:
-
-```python
-class TravelState(TypedDict):
-    messages:         Annotated[list[AnyMessage], operator.add]  # append-only
-    user_query:       str
-    route:            str            # set by router_agent
-    flight_results:   str
-    hotel_results:    str
-    weather_results:  str
-    visa_results:     str
-    itinerary:        str
-    answer:           str
-    llm_calls:        Annotated[int, operator.add]  # safe parallel increment
-
-    # Persistent entity fields — extracted by router_agent, survive across turns
-    destination:      str            # e.g. "Tokyo"
-    origin:           str            # e.g. "New York"
-    duration_days:    int            # e.g. 5
-    travelers:        int            # e.g. 2
-    trip_start_date:  str            # e.g. "2025-03-15"
-```
-
-The `Annotated[..., operator.add]` reducer lets parallel nodes safely write to the same field simultaneously. Entity fields persist in the PostgreSQL checkpoint across turns, enabling true multi-turn context carry-forward.
+`TravelState` stores trip entities, research results, itinerary Markdown, the final answer and per-turn routing decisions. `research_agents` specifies parallel work. `itinerary_mode` is `preserve`, `edit` or `rebuild`. `target_day` identifies a single edit. The response includes a `turn` object so the UI can choose the relevant sections.
 
 ## 🤔 Troubleshooting <a name = "troubleshooting"></a>
 
 <details>
 <summary><b>Port already in use</b></summary>
 
-If you see `EADDRINUSE: address already in use :::5000`:
-
-```bash
-# Windows
-netstat -ano | findstr :5000
-taskkill /PID <PID> /F
-
-# Linux/Mac
-lsof -ti:8000 | xargs kill -9
-```
-
-Or change the port in `.env`:
-
-```dotenv
-PORT=5001
-```
+If port 5000 is busy, use `netstat -ano | findstr :5000` on Windows or `lsof -i :5000` on macOS or Linux to identify the listener. Stop the appropriate development server or change `NODE_PORT` and the Vite proxy target together.
 </details>
 
 <details>
@@ -783,12 +596,7 @@ ModuleNotFoundError: No module named 'langchain'
 <details>
 <summary><b>Multi-turn follow-ups not working</b></summary>
 
-Follow-up queries require the same `thread_id` to be passed on each request. The browser session stores `thread_id` automatically — this only breaks if:
-
-- You clear `sessionStorage` between requests
-- The Express session expires (default: in-memory, lost on server restart)
-
-**Fix:** Reload the page to start a fresh session, or implement Redis-backed sessions for production persistence.
+After a reload, select the saved card to restore the thread. Check that the same browser profile still has its session cookie and the API uses a stable `SESSION_SECRET`. A database override change, expired session, missing checkpoint or deleted card can prevent access. If the server rejects the saved thread, start a new trip.
 
 **Retained agents not showing:** Ensure the `useTravel` hook is receiving the `active_agents` array from the router's SSE `progress` event. Check the browser console for SSE parse errors.
 </details>
@@ -838,10 +646,7 @@ If origin/destination aren't extracted, the visa query defaults to generic terms
 <details>
 <summary><b>Plans take too long</b></summary>
 
-**Expected timing:**
-- With cache hits: 15–30 seconds
-- Cold cache (new_plan): 45–90 seconds
-- Follow-up (single agent): 5–15 seconds
+Response time depends on provider latency, caching and the number of days generated. Research-only follow-ups skip day generation.
 
 **If consistently > 2 minutes:**
 
@@ -853,11 +658,7 @@ If origin/destination aren't extracted, the visa query defaults to generic terms
 <details>
 <summary><b>Trips sidebar not saving</b></summary>
 
-The trips table is created automatically on server startup. If trips don't appear:
-
-1. Check the server console for `ensureTripsTable` errors
-2. Verify `DATABASE_URL` is correct and the user has `CREATE TABLE` permission
-3. The sidebar shows up to **5** trips — older ones are pruned automatically
+Check the API startup log, database permissions and session cookie. A legacy database requires the [owned history migration](server/db/README.md). A `done` event means planning finished. Check for `trip_saved` before expecting a sidebar refresh. A sixth new trip prunes only the oldest saved record in the current session.
 </details>
 
 <details>
@@ -1003,11 +804,11 @@ git diff --cached | grep -i "api_key\|password\|secret"
 ### Areas for Contribution
 
 **Infrastructure:**
-- [ ] Redis session store for production (currently in-memory)
+- [ ] Define an operational retention policy for expired sessions and orphaned checkpoints
 - [ ] LangSmith / Langfuse tracing integration
 
 **Testing:**
-- [ ] Unit tests for Python agents
+- [ ] Expand coverage of ambiguous travel requests
 - [ ] E2E tests with Playwright
 - [ ] Load testing the SSE streaming endpoint
 
@@ -1056,6 +857,6 @@ git diff --cached | grep -i "api_key\|password\|secret"
 
 Licensed under [GNU General Public License v3.0](LICENSE)
 
-[Report Bug](https://github.com/KalyanM45/TravelBrain-Multi-Agent-AI-Travel-Planner/issues) · [Request Feature](https://github.com/KalyanM45/TravelBrain-Multi-Agent-AI-Travel-Planner/issues)
+[Report Bug](https://github.com/Mohit-5272/Travel-Brain/issues) · [Request Feature](https://github.com/Mohit-5272/Travel-Brain/issues)
 
 </div>

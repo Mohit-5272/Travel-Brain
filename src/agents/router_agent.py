@@ -1,24 +1,6 @@
-"""
-Router agent — classifies the user's message to decide which part of
-the travel plan needs to be updated, AND extracts/persists core trip
-entities (destination, duration_days, travelers, origin, trip_start_date).
+"""Choose research and itinerary work independently for each turn."""
 
-Fixes implemented here (see Multi-Turn_fix.md):
-  - Problem 1: Extracts & persists destination/duration_days/travelers on Turn 1
-  - Problem 4: Passes state["messages"][-4:] + destination into LLM fallback
-  - Problem 5: Supports multi-intent list routing; removes ambiguous "cost" keyword
-  - Problem 10: Clears stale state fields when switching destination (new_plan)
-
-Returns one of:
-  "new_plan"  → run all 4 data agents in parallel (new destination / first query)
-  "hotel"     → re-run only hotel_agent → itinerary_agent → final_agent
-  "flight"    → re-run only flight_agent → itinerary_agent → final_agent
-  "weather"   → re-run only weather_agent → itinerary_agent → final_agent
-  "visa"      → re-run only visa_agent → itinerary_agent → final_agent
-  "itinerary" → re-run only itinerary_agent → final_agent
-  "summary"   → re-run only final_agent
-"""
-
+import datetime
 import logging
 import re
 
@@ -53,6 +35,14 @@ Output only the single word, nothing else.
 
 def _extract_destination_from_query(query: str) -> str:
     """Extract destination city/country using multiple regex patterns."""
+    # Explicit lower-case destination switches such as "switch to tokyo".
+    switch = re.search(
+        r"\b(?:switch|change (?:the )?destination|move (?:the )?trip|trip) to "
+        r"([a-z]+(?: (?!for\b|in\b|from\b|and\b|instead\b|on\b|next\b|with\b|please\b)[a-z]+)?)",
+        query,
+    )
+    if switch and switch[1].split()[0] not in {"a", "the", "my", "include", "last", "be"}:
+        return switch[1].title()
     # 1. "to <City>"
     m = re.search(r'\bto\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)', query)
     if m:
@@ -61,6 +51,8 @@ def _extract_destination_from_query(query: str) -> str:
     m = re.search(r'([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\s+trip\b', query)
     if m:
         return m.group(1).strip()
+    # A month in "hotels in July" is not a destination.
+    query = re.sub(r"\bin\s+(?:January|February|March|April|May|June|July|August|September|October|November|December)\b", "", query)
     # 3. "in <City>"
     m = re.search(r'\bin\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)', query)
     if m:
@@ -70,7 +62,7 @@ def _extract_destination_from_query(query: str) -> str:
     if m:
         return m.group(1).strip()
     # 5. "plan.*<City>" — catches "Plan a trip Tokyo"
-    m = re.search(r'plan\b.*?([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)', query)
+    m = re.search(r'(?i:\bplan\s+(?:a\s+)?trip\s+)([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)', query)
     if m:
         return m.group(1).strip()
     return ""
@@ -94,7 +86,7 @@ def _extract_duration_from_query(query: str) -> int:
 def _extract_travelers_from_query(query: str) -> int:
     """Extract traveler count. Returns 0 if not found."""
     q = query.lower()
-    for pattern in [r'(\d+)\s+people', r'(\d+)\s+traveler', r'(\d+)\s+person', r'for\s+(\d+)']:
+    for pattern in [r'(\d+)\s+people', r'(\d+)\s+traveler', r'(\d+)\s+person', r'for\s+(\d+)\b(?!\s*(?:days?|nights?|hours?|weeks?)\b)']:
         m = re.search(pattern, q)
         if m:
             return int(m.group(1))
@@ -103,8 +95,6 @@ def _extract_travelers_from_query(query: str) -> int:
 
 def _extract_start_date_from_query(query: str) -> str:
     """Extract start date as YYYY-MM-DD. Returns empty string if not found."""
-    import datetime
-
     MONTHS = {
         "january": 1, "february": 2, "march": 3, "april": 4,
         "may": 5, "june": 6, "july": 7, "august": 8,
@@ -133,108 +123,90 @@ def _extract_start_date_from_query(query: str) -> str:
 
 # ── Main router function ──────────────────────────────────────────────────────
 
+RESEARCH = {
+    "flight": r"\b(flights?|airlines?|airports?|layovers?|connecting|departures?|arrivals?|fly|flying|airfare)\b",
+    "hotel": r"\b(hotels?|accommodations?|hostels?|resorts?|airbnb|property|place to sleep|somewhere to stay|lodging|cheaper stays?)\b",
+    "weather": r"\b(weather|rain|climate|temperatures?|seasons?|forecasts?|conditions|what to pack)\b",
+    "visa": r"\b(visas?|passports?|entry requirements?|immigration|border|documents?)\b",
+}
+
+
+def active_agents(plan):
+    agents = list(plan["research_agents"])
+    if plan["itinerary_mode"] != "preserve":
+        agents.append("itinerary")
+    return agents + ["final"]
+
+
 def router_agent(state: TravelState) -> dict:
-    """
-    Classify the user query, store the result in state['route'], and
-    extract/persist core trip entities (destination, duration_days, etc.).
-    """
-
-    user_query = state.get("user_query", "")
-    q = user_query.lower()
-
-    # ── Check if prior data exists (determines new vs follow-up) ─────────────
-    has_prior = bool(
-        state.get("flight_results")
-        or state.get("hotel_results")
-        or state.get("itinerary")
-        or state.get("weather_results")
-        or state.get("visa_results")
-    )
-
-    # ── Extract entities from the current query ───────────────────────────────
-    new_dest     = _extract_destination_from_query(user_query)
-    new_origin   = _extract_origin_from_query(user_query)
-    new_duration = _extract_duration_from_query(user_query)
-    new_travelers = _extract_travelers_from_query(user_query)
-    new_start_dt = _extract_start_date_from_query(user_query)
-
-    # Keep existing values from checkpointed state; only update if new query provides them
-    dest      = new_dest      or state.get("destination", "")
-    origin    = new_origin    or state.get("origin", "")
-    duration  = new_duration  or state.get("duration_days", 0)
-    travelers = new_travelers or state.get("travelers", 0)
-    start_dt  = new_start_dt  or state.get("trip_start_date", "")
-
-    # Shared entity dict to include in every return
-    entities = {
-        "destination":     dest,
-        "origin":          origin,
-        "duration_days":   duration,
-        "travelers":       travelers,
-        "trip_start_date": start_dt,
+    query = state["user_query"]
+    q = query.lower()
+    research = [name for name, pattern in RESEARCH.items() if re.search(pattern, q)]
+    day = re.search(r"\bday\s*(\d+)\b", q)
+    previous_dest = state.get("destination", "")
+    # A place to visit on one day is not a new trip destination.
+    switch = re.search(r"\b(?:switch to|change (?:the )?destination|trip to|move (?:the )?trip)\b", q)
+    dest = previous_dest
+    if not day or switch or not previous_dest:
+        dest = _extract_destination_from_query(query) or previous_dest
+    duration = state.get("duration_days", 0)
+    start = state.get("trip_start_date", "")
+    # A forecast window or the date of a flight does not resize the trip.
+    trip_change = re.search(r"\b(extend|shorten|resize|trip|vacation|travel dates|start date|make it|stay for)\b", q)
+    if not research or trip_change or not state.get("itinerary") or dest.casefold() != previous_dest.casefold():
+        duration = _extract_duration_from_query(query) or duration
+        start = _extract_start_date_from_query(query) or start
+    travelers = _extract_travelers_from_query(query) or state.get("travelers", 0)
+    plan = {
+        "origin": _extract_origin_from_query(query) or state.get("origin", ""),
+        "destination": dest, "duration_days": duration, "travelers": travelers,
+        "trip_start_date": start, "itinerary_warning": "", "target_day": None,
     }
+    changed = (dest.casefold() != state.get("destination", "").casefold()
+               or duration != state.get("duration_days", 0)
+               or start != state.get("trip_start_date", ""))
 
-    # ── First query: always run all agents ───────────────────────────────────
-    if not has_prior:
-        log.info("router_agent: no prior state → new_plan (dest=%s, days=%d)", dest, duration)
-        return {"route": "new_plan", **entities}
+    def full_plan():
+        return {**plan, "route": "new_plan", "research_agents": list(RESEARCH),
+                "itinerary_mode": "rebuild", "itinerary": "",
+                **{name + "_results": "" for name in RESEARCH}}
 
-    # ── Did the user switch to a completely new destination? ─────────────────
-    existing_dest = state.get("destination", "")
-    if new_dest and existing_dest and new_dest.lower() != existing_dest.lower():
-        log.info(
-            "router_agent: destination changed from '%s' to '%s' → new_plan + clear stale state",
-            existing_dest, new_dest,
-        )
-        # Problem 10 fix: clear stale state so old-destination data doesn't leak
-        return {
-            "route":           "new_plan",
-            "flight_results":  "",
-            "hotel_results":   "",
-            "weather_results": "",
-            "visa_results":    "",
-            "itinerary":       "",
-            **entities,
-        }
+    if changed or not state.get("itinerary"):
+        return full_plan()
 
-    # ── Fast keyword short-circuit (avoids LLM call for unambiguous queries) ─
-    # Problem 5 fix: "cheap" / "cost" removed from summary keywords — they often
-    # mean "find cheaper hotel/flight" and should not silently skip data agents.
-    if any(w in q for w in ["hotel", "accommodation", "hostel", "resort", "airbnb", "property",
-                              "place to sleep", "somewhere to stay"]):
-        # Distinguish "cheaper hotel" (re-search) from "cheaper stay" (same)
-        log.info("router_agent: keyword → hotel")
-        return {"route": "hotel", **entities}
+    action = r"(?:change|edit|update|replace|redo|revise|replan|rewrite|modify|regenerate|rebuild)"
+    edit_day = re.search(rf"\b{action}\s+(?:my |the )?day\s*\d+", q)
+    edit_plan = re.search(rf"\b{action}\s+(?:(?:my|the|entire|full) )*(?:itinerary|day plan|schedule)\b", q)
+    keep_plan = re.search(r"\b(?:keep|preserve|leave|without changing|don't change|do not change) (?:the |my )?itinerary\b", q)
+    activity = re.search(r"\b(activities|activity|museums?|adventure|things to do|attractions?|sightseeing|tour|landmark)\b", q)
+    explicit = re.search(r"\b(itinerary|day plan|schedule)\b", q)
+    summary = re.search(r"\b(packing list|insurance|tips|summary|summarize|overview|total cost|grand total|budget)\b", q)
+    mode = "preserve"
+    if keep_plan:
+        mode = "preserve"
+    elif day and (edit_day or edit_plan or activity or not (research or summary)):
+        mode = "edit"
+        plan["target_day"] = int(day[1])
+    elif edit_plan or (not summary and (activity or (explicit and not research))):
+        mode = "rebuild"
+    elif not research and not summary:
+        if re.search(r"\b(morning|afternoon|evening)\b", q):
+            mode = "rebuild"
+        else:
+            plan["llm_calls"] = 1
+            route = _classify(state, dest, duration, travelers, query)
+            if route == "new_plan":
+                return full_plan()
+            if route in RESEARCH:
+                research = [route]
+            elif route == "itinerary":
+                mode = "rebuild"
 
-    if any(w in q for w in ["weather", "rain", "climate", "temperature", "forecast",
-                              "season", "conditions"]):
-        log.info("router_agent: keyword → weather")
-        return {"route": "weather", **entities}
+    route = "+".join(research) or ("summary" if mode == "preserve" else "itinerary")
+    return {**plan, "route": route, "research_agents": research, "itinerary_mode": mode}
 
-    if any(w in q for w in ["flight", "airline", "airport", "layover", "connecting", "depart",
-                              "arrive", "fly"]):
-        log.info("router_agent: keyword → flight")
-        return {"route": "flight", **entities}
 
-    if any(w in q for w in ["visa", "passport", "entry requirement", "immigration", "border",
-                              "document"]):
-        log.info("router_agent: keyword → visa")
-        return {"route": "visa", **entities}
-
-    if any(w in q for w in ["day ", "morning", "afternoon", "evening", "activity", "activities",
-                              "museum", "adventure", "schedule", "things to do", "itinerary",
-                              "attraction", "sightseeing", "tour", "landmark"]):
-        log.info("router_agent: keyword → itinerary")
-        return {"route": "itinerary", **entities}
-
-    if any(w in q for w in ["packing list", "insurance", "tips", "summary", "overview",
-                              "total cost", "grand total"]):
-        log.info("router_agent: keyword → summary")
-        return {"route": "summary", **entities}
-
-    # ── LLM fallback for genuinely ambiguous queries ──────────────────────────
-    # Problem 4 fix: pass recent conversation history + current destination so
-    # the LLM understands anaphoric references ("that", "it", "day 2", etc.)
+def _classify(state, dest, duration, travelers, user_query):
     try:
         recent_msgs = state.get("messages", [])[-4:]
         context_line = (
@@ -251,11 +223,10 @@ def router_agent(state: TravelState) -> dict:
         route = response.content.strip().lower().strip("'\"")
         valid = {"new_plan", "hotel", "itinerary", "weather", "flight", "visa", "summary"}
         if route not in valid:
-            log.warning("router_agent: LLM returned invalid route '%s', defaulting to new_plan", route)
-            route = "new_plan"
+            log.warning("router_agent: LLM returned invalid route '%s', preserving current itinerary", route)
+            route = "summary"
     except Exception as exc:
-        log.error("router_agent: LLM call failed (%s), defaulting to new_plan", exc)
-        route = "new_plan"
+        log.error("router_agent: LLM call failed (%s), preserving current itinerary", exc)
+        route = "summary"
 
-    log.info("router_agent: LLM classified '%s' as '%s'", user_query[:60], route)
-    return {"route": route, **entities}
+    return route

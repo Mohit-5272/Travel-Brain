@@ -399,7 +399,10 @@ svg { width: 1em; height: 1em; display: block; }
 
 .msg { display: flex; flex-direction: column; animation: rise .45s cubic-bezier(.22,1,.36,1) both; }
 
-.msg-user { align-items: flex-end; }
+.msg-user { align-items: flex-end; scroll-margin-top: 16px; }
+.msg-user:not(:first-child) { border-top: 1px solid var(--border); padding-top: 22px; }
+.turn-toggle { margin-top: 18px; }
+.turn-warning { padding: 12px; background: var(--surface-raised); border-radius: 8px; }
 .bubble-user {
   max-width: min(600px, 88%);
   padding: 12px 17px;

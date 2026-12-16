@@ -9,11 +9,19 @@ router.use(requireOwner);
 function streamResult(turn, send, res) {
   return new Promise((resolve, reject) => {
     let finished = false;
+    let expectsItinerary;
     const handle = runner.streamTravelAgent({
       ...turn,
       onLine(event) {
         if (finished) return;
-        if (event.type === "progress") send(event);
+        if (event.type === "progress") {
+          if (event.agent === "router") {
+            expectsItinerary = event.data?.active_agents?.includes("itinerary");
+          } else if (event.agent === "itinerary" && expectsItinerary === false) {
+            console.warn("[travel] unexpected_itinerary");
+          }
+          send(event);
+        }
         if (event.type === "done" || event.type === "error") {
           finished = true;
           resolve(event);
@@ -38,6 +46,7 @@ async function plan(req, res, streaming) {
     if (!res.destroyed && !res.writableEnded) res.write("data: " + JSON.stringify(event) + "\n\n");
   }
   function fail(status, error, code, missing = []) {
+    if (code === "INVALID_THREAD" || code === "BUSY") console.warn("[travel] resume_denied", code);
     const result = { type: "error", success: false, error, code, missing };
     if (streaming) send(result);
     else res.status(status).json(result);
@@ -87,7 +96,7 @@ async function plan(req, res, streaming) {
       saved = true;
       claimed = false;
     } catch (err) {
-      console.warn("Trip write failed", err.code || "unavailable");
+      console.warn("[travel] save_failed", err.code || "unavailable");
     }
     if (streaming) send({ type: saved ? "trip_saved" : "trip_save_failed" });
     else res.json({ ...snapshot, saved });

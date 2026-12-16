@@ -34,6 +34,7 @@ const PHASE_LABEL = {
   flight:    "Fetching flight options...",
   hotel:     "Searching for hotels...",
   weather:   "Checking weather forecast...",
+  visa:      "Checking entry requirements...",
   itinerary: "Building your day-by-day itinerary...",
   final:     "Writing your trip plan...",
 };
