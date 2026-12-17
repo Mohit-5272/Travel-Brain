@@ -7,7 +7,6 @@ Those 4 calls have been replaced with pure-Python string building.
 Only the trip-summary section still uses the LLM (1 call instead of 4).
 """
 
-import json
 import logging
 import re
 from typing import Optional
@@ -19,6 +18,7 @@ from src.agents.prompts import FINAL_SYSTEM_PROMPT
 from src.clients.llm import get_llm
 from src.graph.state import TravelState
 from src.utils.async_utils import bump_llm_calls
+from src.utils.trip_budget import compute_budget, render_budget, turn_budget
 
 log = logging.getLogger(__name__)
 
@@ -54,80 +54,6 @@ def clean_unicode(text: str) -> str:
     return text
 
 
-# ── Trip-detail extraction (pure Python, no LLM) ─────────────────────────────
-
-def extract_trip_details(user_query: str) -> dict:
-    query_lower = user_query.lower()
-
-    # Return 0 (falsy) when not found so the caller can fall back to state values.
-    travelers = 0
-    for pattern in [r'(\d+)\s+people', r'(\d+)\s+traveler', r'(\d+)\s+person', r'for\s+(\d+)\b(?!\s*(?:days?|nights?|hours?|weeks?)\b)']:
-        m = re.search(pattern, query_lower)
-        if m:
-            travelers = int(m.group(1))
-            break
-
-    budget = None
-    for pattern in [r'\$\s*(\d+(?:,\d{3})*)', r'under\s+\$\s*(\d+(?:,\d{3})*)', r'budget\s+of\s+\$\s*(\d+(?:,\d{3})*)']:
-        m = re.search(pattern, user_query)
-        if m:
-            budget = float(m.group(1).replace(',', ''))
-            break
-
-    # Return 0 (falsy) when not found so caller can use state["duration_days"].
-    days = 0
-    for pattern in [r'(\d+)\s*day', r'(\d+)-day']:
-        m = re.search(pattern, query_lower)
-        if m:
-            days = int(m.group(1))
-            break
-
-    return {'travelers': travelers, 'budget_usd': budget, 'days': days}
-
-
-# ── Budget computation (pure Python, no LLM) ─────────────────────────────────
-
-def compute_budget(flight_results: str, hotel_results: str, days: int, travelers: int) -> dict:
-    flight_total = 0.0
-    try:
-        amounts = re.findall(r'\$\s*(\d+(?:,\d{3})*(?:\.\d{2})?)', flight_results)
-        if amounts:
-            flight_total = sum(float(a.replace(',', '')) for a in amounts) * travelers
-    except Exception:
-        pass
-
-    hotel_nightly = 100.0
-    try:
-        hotel_data = json.loads(hotel_results) if hotel_results.startswith('[') else []
-        if hotel_data:
-            prices = [h.get('price_per_night_usd') for h in hotel_data if h.get('price_per_night_usd')]
-            if prices:
-                hotel_nightly = sum(prices) / len(prices)
-    except Exception:
-        pass
-
-    nights          = max(days - 1, 1)
-    hotel_total     = hotel_nightly * nights
-    activities      = 50.0 * travelers * days
-    meals           = 40.0 * travelers * days
-    transport       = 20.0 * travelers * days
-    subtotal        = flight_total + hotel_total + activities + meals + transport
-    buffer          = subtotal * 0.15
-    grand_total     = subtotal + buffer
-
-    return {
-        'flights_total_usd':         round(flight_total, 2),
-        'hotels_total_usd':          round(hotel_total, 2),
-        'activities_total_usd':      round(activities, 2),
-        'meals_total_usd':           round(meals, 2),
-        'transportation_total_usd':  round(transport, 2),
-        'buffer_15_percent_usd':     round(buffer, 2),
-        'grand_total_usd':           round(grand_total, 2),
-    }
-
-
-# ── Trip summary — the ONE remaining LLM call ─────────────────────────────────
-
 def generate_trip_summary(user_query: str, flight_results: str, hotel_results: str,
                           weather_results: str, days: int, travelers: int) -> str:
     """
@@ -135,7 +61,7 @@ def generate_trip_summary(user_query: str, flight_results: str, hotel_results: s
     Everything else is assembled from structured data without LLM.
     """
     prompt = (
-        f"Write a concise 2-3 sentence trip overview in plain English.\n\n"
+        f"Write a concise 2-3 sentence trip overview in plain English. Omit prices, numbers and budget verdicts.\n\n"
         f"Request: {user_query}\n"
         f"Flights (excerpt): {flight_results[:400]}\n"
         f"Hotels (excerpt): {hotel_results[:300]}\n"
@@ -163,39 +89,16 @@ def final_agent(state: TravelState):
     weather_results = state.get("weather_results", "")
     itinerary       = state.get("itinerary", "")
 
-    trip = extract_trip_details(user_query)
+    budget = turn_budget(state)
+    days, travelers = budget["days"], budget["travelers"]
     user_query += "\nDestination: " + state.get("destination", "")
 
-    # Problem 2 fix: prefer persisted duration_days / travelers from state so
-    # a follow-up like "find cheaper hotels" doesn't reset days to 3 or travelers to 2.
-    days      = state.get("duration_days") or trip["days"] or 3
-    travelers = trip['travelers'] if trip['travelers'] else (state.get("travelers")     or 2)
-    budget_usd = trip['budget_usd']
-
-    log.info("final_agent: %d travelers, %d days, budget $%s", travelers, days, budget_usd)
-
-    # ── 1 LLM call: trip summary ──────────────────────────────────────────────
     summary = generate_trip_summary(
         user_query, flight_results, hotel_results, weather_results, days, travelers
     )
 
-    # ── Budget (pure Python) ──────────────────────────────────────────────────
-    budget = compute_budget(flight_results, hotel_results, days, travelers)
-    grand  = budget['grand_total_usd']
-
-    if budget_usd:
-        if grand <= budget_usd:
-            verdict = f"Within budget: ${grand:,.2f} of ${budget_usd:,.2f}"
-        else:
-            verdict = f"Over budget by ${grand - budget_usd:,.2f}: ${grand:,.2f} vs ${budget_usd:,.2f}"
-    else:
-        verdict = f"Estimated total: ${grand:,.2f}"
-
-    # ── Assemble final answer (pure Python string, no LLM) ───────────────────
-    # NOTE: flight/hotel/weather sections are intentionally brief here because
-    # the React UI renders those as rich tab components (FlightResults.jsx,
-    # WeatherResults.jsx, HotelResults.jsx) directly from the structured JSON.
-    # The `answer` field only drives the "Plan" tab's markdown view.
+    if re.search(r"[$\d]|\b(budget|dollars?|affordable|costs?|USD|INR|JPY)\b", summary, re.I):
+        summary = "Your trip details and current cost estimates are below."
 
     final_response = f"# Your {days}-Day Trip Plan\n\n"
 
@@ -211,23 +114,7 @@ def final_agent(state: TravelState):
     if itinerary:
         final_response += f"{itinerary}\n\n"
 
-    # Budget table
-    nights = max(days - 1, 1)
-    final_response += f"""## Estimated Budget (for {travelers} traveler{'s' if travelers != 1 else ''})
-
-| Category | Amount |
-|----------|--------|
-| Flights | ${budget['flights_total_usd']:,.2f} |
-| Hotels ({nights} nights) | ${budget['hotels_total_usd']:,.2f} |
-| Activities | ${budget['activities_total_usd']:,.2f} |
-| Meals | ${budget['meals_total_usd']:,.2f} |
-| Local Transport | ${budget['transportation_total_usd']:,.2f} |
-| Buffer (15%) | ${budget['buffer_15_percent_usd']:,.2f} |
-| **Grand Total** | **${grand:,.2f}** |
-
-{verdict}
-
-*Note: Prices are estimates. Actual costs may vary.*
+    final_response += render_budget(budget) + """
 
 ---
 
@@ -242,6 +129,8 @@ def final_agent(state: TravelState):
 
     return {
         "answer":    final_response,
+        "use_cheapest_hotel": budget["cheapest"],
+        "budget": budget,
         "messages":  [],
         "llm_calls": bump_llm_calls(state, 1),   # only 1 LLM call now
     }

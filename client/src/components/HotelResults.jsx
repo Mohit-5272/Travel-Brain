@@ -57,7 +57,7 @@ function HotelCard({ hotel }) {
         {price_per_night_usd != null && (
           <div className="hotel-card-price">
             <span className="hotel-price-amount">
-              ${price_per_night_usd.toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
+              ${price_per_night_usd.toLocaleString("en-US", { maximumFractionDigits: 2 })}
             </span>
             <span className="hotel-price-label">/ night</span>
           </div>

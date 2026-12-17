@@ -135,6 +135,63 @@ class Routing(unittest.TestCase):
         self.assertEqual(result["itinerary"], self.first["itinerary"])
         self.days.assert_not_called()
 
+    def test_japan_cheaper_hotels_recalculate_and_survive_weather(self):
+        model = Mock()
+        model.invoke.side_effect = [
+            SimpleNamespace(content=json.dumps({"hotels": [
+                {"name": f"Hotel {i}", "price_per_night_usd": price}
+                for i, price in enumerate(prices)
+            ]}))
+            for prices in ([80, 120], ["$50", "USD 70/night", "unknown"], [80, 100], [None])
+        ]
+        with (
+            patch.object(graph, "hotel_agent", hotel_agent),
+            patch("src.agents.hotel_agent.tavily_mcp_search", return_value={"results": []}),
+            patch("src.agents.hotel_agent.get_llm", return_value=model),
+        ):
+            self.graph = graph.build_graph().compile(checkpointer=InMemorySaver())
+            self.checkpoint = None
+            with patch.object(run_agent, "get_travel_graph", return_value=self.graph):
+                first = self.turn("Plan a 7-day trip to Japan for 2 people")
+                self.assertIn("Hotels (6 nights) | $600.00", first["answer"])
+                self.days.reset_mock()
+                cheaper = self.turn("Find cheaper hotels")
+                self.assertEqual([h["price_per_night_usd"] for h in json.loads(cheaper["hotel_results"])],
+                                 [50, 70, None])
+                self.assertEqual(first["itinerary"], cheaper["itinerary"])
+                self.assertIn("Lowest nightly rate found $50.00", cheaper["answer"])
+                self.assertIn("Hotels (6 nights) | $300.00", cheaper["answer"])
+                self.assertIn("Buffer (15%) | $276.00", cheaper["answer"])
+                self.assertIn("**$2,116.00**", cheaper["answer"])
+                weather = self.turn("What is the weather?")
+                self.assertIn("Hotels (6 nights) | $300.00", weather["answer"])
+                regular = self.turn("Find hotels with a pool")
+                self.assertIn("Hotels (6 nights) | $540.00", regular["answer"])
+                missing = self.turn("Find cheaper hotels", streaming=False)
+                self.assertIn("No usable nightly prices", missing["answer"])
+                self.assertIn("assumes $100.00 per night", missing["answer"])
+                self.days.assert_not_called()
+
+    def test_fare_survives_cap_and_invalid_selection(self):
+        self.turn("Change my budget to $2,000")
+        result = self.turn("My return flight costs $800 total")
+        self.assertEqual(result["budget"]["flights_total_usd"], 800)
+        self.assertEqual(result["budget"]["cap_usd"], 2000)
+        other = self.turn("Use flight option 9")
+        self.assertIn("option is unavailable", other["answer"])
+        self.assertEqual(other["budget"]["flights_total_usd"], 800)
+        self.assertEqual(self.turn("Change budget to $2500")["budget"]["flights_total_usd"], 800)
+        self.assertIsNone(self.turn("Make it for 3 people")["budget"]["flights_total_usd"])
+
+    def test_budget_changes_reuse_current_data(self):
+        self.turn("Change my budget to $2,000")
+        self.assertEqual(self.nodes, ["router", "final"])
+        for query in ("Find cheaper hotels", "Flights under $400", "Change day 2", "Weather"):
+            self.assertEqual(self.turn(query)["budget"]["cap_usd"], 2000)
+        self.assertEqual(self.turn("Change my budget to $2,500")["budget"]["cap_usd"], 2500)
+        self.assertEqual(self.nodes, ["router", "final"])
+        self.assertIsNone(self.turn("Switch to Japan")["budget"]["cap_usd"])
+
     def test_hotel_extraction_and_summary_call_counts(self):
         hotel_model = Mock()
         hotel_model.invoke.return_value = SimpleNamespace(content='{"hotels":[{"price_per_night_usd":60}]}')

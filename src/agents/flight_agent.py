@@ -11,6 +11,8 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
 from src.agents.prompts import FLIGHT_AGENT_PROMPT, FLIGHT_SYSTEM_PROMPT
 from src.clients.llm import get_llm
+from src.utils.flight_prices import parse_flights
+from src.utils.budget_input import research_constraints
 from src.config.settings import (
     AIRLINE_DATA_CHAR_LIMIT,
     AIRPORT_DATA_CHAR_LIMIT,
@@ -36,7 +38,8 @@ def flight_agent(state: TravelState):
 
     query = (f"{state['user_query']}\nOrigin: {state.get('origin', '')}"
              f"\nDestination: {state.get('destination', '')}\nStart: {state.get('trip_start_date', '')}"
-             f"\nDays: {state.get('duration_days', 0)}")
+             f"\nDays: {state.get('duration_days', 0)}\nConstraints: {research_constraints(state)}")
+    options = []
 
     try:
         airports, airlines = asyncio.run(_fetch_aviation_data())
@@ -74,13 +77,14 @@ def flight_agent(state: TravelState):
             HumanMessage(content=prompt),
         ])
 
-        flight_data = response.content
+        flight_data, options = parse_flights(response.content, state)
 
     except Exception as e:
-        flight_data = f"Flight information unavailable: {str(e)}"
+        flight_data = "Flight information unavailable."
 
     return {
         "flight_results": flight_data,
+        "flight_options": options,
         "messages": [AIMessage(content="Flight recommendations generated")],
         "llm_calls": bump_llm_calls(state),
     }

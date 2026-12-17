@@ -48,12 +48,27 @@ def day(prompt):
 
 
 def hotels(prompt):
-    price = 80 if "cheaper" in prompt.lower() else 150
-    return json.dumps({"hotels": [{"name": "Test Inn", "price_per_night_usd": price}]})
+    prices = ["$80", "USD 120/night"] if "cheaper" in prompt.lower() else [150]
+    if "japan" in prompt.lower():
+        prices = ["$50", "USD 70/night"] if "cheaper" in prompt.lower() else [93]
+    return json.dumps({"hotels": [
+        {"name": name, "price_per_night_usd": price}
+        for name, price in zip(["Test Inn", "Other Inn"], prices)
+    ]})
 
 
 flight_agent._fetch_aviation_data = AsyncMock(return_value=([], []))
-flight_agent.get_llm = model(lambda _: "Test flight $200")
+def flight(prompt):
+    if "Destination: Japan" not in prompt:
+        return "Test flight $200"
+    return json.dumps({"guidance": "Synthetic fares", "options": [
+        {"currency": "USD", "amount": price, "coverage": "return", "basis": "per_person",
+         "legs": [{"from": "Delhi", "to": "Japan"}, {"from": "Japan", "to": "Delhi"}]}
+        for price in (400, 12570)
+    ]})
+
+
+flight_agent.get_llm = model(flight)
 weather_agent._fetch_weather_data = weather
 hotel_agent.tavily_mcp_search = AsyncMock(return_value={"results": []})
 hotel_agent.get_llm = model(hotels)

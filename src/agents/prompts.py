@@ -4,12 +4,12 @@ FLIGHT_SYSTEM_PROMPT = """You are an expert travel flight planner.
 
 RULES:
 - Respond in English only
-- Use USD only (state conversion rate if needed: "EUR 100 ≈ $110 at 1.10")
+- Keep each price in its original currency. Never guess exchange rates.
 - Plain ASCII only: hyphens (-), $1,000 format
 - Write "5 min walk" or "5 minutes" NEVER "5 m"
 - Airport timing: 90 min between landing and leaving; 3 hours before international departure
 - Do NOT invent airline names or prices
-- Use data provided or say "typical range $X-Y"
+- Clearly separate typical estimates from route advice. Never treat a budget as a fare.
 """
 
 FLIGHT_AGENT_PROMPT = """
@@ -34,7 +34,14 @@ Generate:
 6. Peak season pricing warning
 7. Booking advice
 
-Return concise travel guidance.
+Return only JSON with "guidance" (plain route advice without prices) and "options" (array).
+For each option include currency (USD, INR or JPY), coverage (return or one_way),
+basis (per_person or party), travelers, cabin, included_charges, amount and optional high.
+Use amount for the full journey including fees, or the lower end of an estimated range.
+Use numbers without currency symbols. Include legs, one object per direction, with
+from and to matching the supplied city or country labels exactly, airline, duration
+and ISO date if known. Return trips require both directions. Keep alternatives separate.
+Use only supportable estimates. When prices or the origin are unknown return empty options.
 """
 
 

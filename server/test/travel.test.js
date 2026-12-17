@@ -97,6 +97,7 @@ test("restore Paris after Tokyo across JSON, SSE and separate sessions", {
   assert.equal(saved.save_id, update.at(-2).save_id);
   assert.equal(saved.itinerary, initial.itinerary);
   assert.match(saved.answer, /\$320\.00/);
+  assert.match(saved.answer, /Lowest nightly rate found \$80\.00/);
   assert.equal((await pool.query("SELECT * FROM writes WHERE thread_id=$1", [initial.thread_id])).rowCount, 2);
   assert.deepEqual(await detail(japan), before);
   assert.deepEqual((await list(a)).map(row => row.id), [france.id, japan.id]);
@@ -106,12 +107,28 @@ test("restore Paris after Tokyo across JSON, SSE and separate sessions", {
   assert.equal(JSON.parse(weather.weather_results).current.city, "Paris");
   assert.equal(weather.itinerary, initial.itinerary);
   assert.equal(weather.hotel_results, saved.hotel_results);
+  assert.match(weather.answer, /Hotels \(4 nights\) \| \$320\.00/);
   assert.equal((await b("/travel", { message: paris })).saved, true);
   const [other] = await list(b);
   assert.notEqual(other.thread_id, initial.thread_id);
   const denied = await a("/travel/stream?message=weather&thread_id=" + other.thread_id);
   assert.equal(denied[0].code, "INVALID_THREAD");
   assert.equal((await list(a)).length, 2);
+  const c = session();
+  const plan = await c("/travel", { message: "Plan a 5-day trip to Japan from Delhi for 2 people with a budget of $2,000" });
+  assert.equal(plan.budget.grand_total_usd, 2612.8);
+  assert.equal(plan.budget.shortfall, 612.8);
+  const thread_id = plan.thread_id;
+  const revised = (await c("/travel/stream?" + new URLSearchParams({
+    message: "Find cheaper hotels in Japan", thread_id,
+  }))).at(-2);
+  assert.equal(revised.budget.grand_total_usd, 2415);
+  assert.equal(revised.budget.flights_total_usd, 800);
+  assert.equal(revised.budget.cap_usd, 2000);
+  const forecast = await c("/travel", { message: "What's the weather?", thread_id });
+  assert.deepEqual(forecast.budget, revised.budget);
+  const [trip] = await list(c);
+  assert.deepEqual((await c("/trips/" + trip.id)).full_result.budget, revised.budget);
   if (browserCheck) {
     await t.test("local browser reload and separate profiles", () => browserCheck(new URL(base).origin));
   }

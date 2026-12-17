@@ -53,7 +53,14 @@ export function FlightResults({ data }) {
 
   return (
     <div className="flight-results">
-      <h3>Flight Options</h3>
+      <h3>{flightData.source ? "Selected flight" : "Flight Options"}</h3>
+      {flightData.guidance && <Markdown remarkPlugins={[remarkGfm]}>{flightData.guidance}</Markdown>}
+      {flightData.source && <p>
+        {flightData.source === "estimate" ? "Model estimate · No live quote" :
+          flightData.source === "user" ? "Your fare" : "Provider quote"}
+        {" · "}{flightData.coverage === "return" ? "Round trip" : "One way"}
+        {" · "}{flightData.travelers} travelers
+      </p>}
       <div className="flight-legs">
         {flightData.legs.map((leg, i) => (
           <FlightCard key={i} leg={leg} />
@@ -62,9 +69,19 @@ export function FlightResults({ data }) {
       <div className="flight-total">
         <strong>Total:</strong>
         <span className="price">
-          {flightData.currency || '$'}{flightData.total_price}
+          {!flightData.source && (flightData.currency || '$')}{flightData.total_price}
         </span>
       </div>
+      {flightData.options?.length > 0 && <details>
+        <summary>Compare original fares</summary>
+        {flightData.options.map(fare => <p key={fare.id}>
+          Option {fare.id}{fare.id === flightData.id && " (selected)"} · {fare.cabin} · {fare.currency} {fare.amount}
+          {fare.high !== fare.amount && " to " + fare.high}
+          {fare.basis === "party" ? " for the group" : " per person"}
+          {" · "}{fare.coverage === "return" ? "Round trip" : "One way"}
+        </p>)}
+        <p>To change the selection, ask “Use flight option 2” with the option number you prefer.</p>
+      </details>}
     </div>
   );
 }
@@ -89,15 +106,15 @@ function FlightCard({ leg }) {
       <div className="flight-details">
         <div className="detail">
           <small>Date</small>
-          <span>{leg.date}</span>
+          <span>{leg.date || "Unspecified"}</span>
         </div>
         <div className="detail">
           <small>Airline</small>
-          <span>{leg.airline}</span>
+          <span>{leg.airline || "Unspecified"}</span>
         </div>
         <div className="detail">
           <small>Duration</small>
-          <span>{leg.duration}</span>
+          <span>{leg.duration || "Unspecified"}</span>
         </div>
         {leg.layover && (
           <div className="detail">
@@ -107,9 +124,9 @@ function FlightCard({ leg }) {
         )}
       </div>
 
-      <div className="flight-price">
+      {leg.price_per_person != null && <div className="flight-price">
         ${leg.price_per_person} <small>per person</small>
-      </div>
+      </div>}
     </div>
   );
 }

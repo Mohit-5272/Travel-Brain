@@ -65,9 +65,9 @@ AIRLINE_DATA_CHAR_LIMIT = int(os.getenv("AIRLINE_DATA_CHAR_LIMIT", "3000"))
 # make every request pay a failed connection.
 REDIS_URL = os.getenv("REDIS_URL") or None
 
-# Explicit off switch. Caching also requires REDIS_URL to be set at all.
+# Redis requires explicit opt-in even if a host supplies REDIS_URL.
 CACHE_ENABLED = (
-    os.getenv("CACHE_ENABLED", "true").lower() not in ("false", "0", "no")
+    os.getenv("CACHE_ENABLED", "false").strip().lower() in ("true", "1", "yes")
     and REDIS_URL is not None
 )
 

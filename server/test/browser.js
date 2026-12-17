@@ -13,6 +13,7 @@ module.exports = async function browserCheck(origin) {
       await context.route("**/*", route => new URL(route.request().url()).origin === origin
         ? route.continue() : route.abort());
       const page = await context.newPage();
+      page.setDefaultTimeout(15000);
       await page.goto(origin);
       await page.getByText("No saved trips yet.").waitFor();
       return page;
@@ -24,7 +25,9 @@ module.exports = async function browserCheck(origin) {
       await input.fill(message);
       const stream = page.waitForResponse(r => r.url().includes("/api/travel/stream?"));
       await input.press("Enter");
-      await (await stream).finished();
+      // EventSource closes from the client after the save event. Edge can leave
+      // response.finished() pending even after the UI has completed the turn.
+      await stream;
       await page.locator('textarea:enabled').waitFor();
     }
     await ask("Plan a 5-day trip to Paris from Delhi for 2 people");
@@ -39,6 +42,9 @@ module.exports = async function browserCheck(origin) {
     await ask("Find cheaper hotels");
     const latest = page.locator(".card").last();
     await latest.getByText("Test Inn").waitFor();
+    const updated = await latest.innerText();
+    assert.match(updated, /Lowest nightly rate found \$80\.00/);
+    assert.match(updated, /\$320\.00/);
     assert.equal(await latest.getByText("Paris walk 5").count(), 0);
     await latest.getByText("View full trip plan").click();
     assert.equal(await latest.locator(".result-section").last().innerText(), before);
@@ -55,6 +61,23 @@ module.exports = async function browserCheck(origin) {
     assert.equal(await other.locator(".sidebar-item").count(), 0);
     await cards.getByText("Tokyo").click();
     await page.getByText("Tokyo walk 3").waitFor();
+    await page.getByText("New trip").click();
+    await ask("Plan a 5-day trip to Japan from Delhi for 2 people with a budget of $2,000");
+    for (const value of ["$800.00", "$372.00", "$340.80", "$2,612.80", "$612.80"]) {
+      assert.ok((await latest.innerText()).includes(value), value);
+    }
+    await ask("Find cheaper hotels in Japan");
+    const [download] = await Promise.all([
+      page.waitForEvent("download"), latest.getByTitle("Download as Markdown").click(),
+    ]);
+    const markdown = await require("node:fs/promises").readFile(await download.path(), "utf8");
+    await page.reload();
+    await cards.getByText("Japan").click();
+    await latest.getByText("Test Inn").waitFor();
+    for (const value of ["$800.00", "$200.00", "$315.00", "$2,415.00", "$415.00"]) {
+      assert.ok(markdown.includes(value), value);
+      assert.ok((await latest.innerText()).includes(value), value);
+    }
   } finally {
     await browser.close();
   }

@@ -9,8 +9,12 @@ from langchain_core.messages import AnyMessage
 class TravelState(TypedDict):
     messages: Annotated[list[AnyMessage], operator.add]
     user_query: str
+    pricing: dict
+    flight_options: list[dict]
+    budget: dict
     flight_results: str
     hotel_results: str
+    use_cheapest_hotel: bool
     itinerary: str
     # Annotated with operator.add so parallel nodes (flight/hotel/weather)
     # can each increment it concurrently without INVALID_CONCURRENT_GRAPH_UPDATE.
@@ -39,8 +43,12 @@ def initial_state(user_query: str) -> TravelState:
     return {
         "messages": [HumanMessage(content=user_query)],
         "user_query": user_query,
+        "pricing": {},
+        "flight_options": [],
+        "budget": {},
         "flight_results": "",
         "hotel_results": "",
+        "use_cheapest_hotel": False,
         "weather_results": "",
         "visa_results": "",
         "itinerary": "",

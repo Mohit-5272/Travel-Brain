@@ -5,6 +5,7 @@ from datetime import date
 
 from src.config.session import require
 from src.graph.graph import get_travel_graph
+from src.utils.trip_budget import flight_label, render_budget
 from langchain_core.messages import HumanMessage
 
 
@@ -33,7 +34,15 @@ def run_travel_agent(user_input: str, thread_id: str | None = None) -> dict:
 def trip_result(state, thread_id, previous_calls):
     """Read the completed state so skipped fields persist and explicit clears take effect."""
     messages = state.get("messages", [])
+    budget = state.get("budget") or {}
+    fare = budget.get("flight")
     return {
+        "budget": budget,
+        "budget_markdown": render_budget(budget) if budget else "",
+        "flight_results_json": {
+            **fare, "total_price": flight_label(fare), "guidance": state.get("flight_results", ""),
+            "options": state.get("flight_options", []),
+        } if fare else None,
         "thread_id": thread_id,
         "turn": {
             "route": state.get("route", ""),

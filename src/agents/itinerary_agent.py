@@ -13,6 +13,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from src.agents.prompts import ITINERARY_SYSTEM_PROMPT
 from src.clients.llm import get_llm
+from src.utils.trip_budget import turn_budget, flight_label
 from src.graph.state import TravelState
 from src.utils.async_utils import bump_llm_calls
 
@@ -73,6 +74,12 @@ def _splice_day_into_itinerary(existing_md: str, day_num: int, new_content: str)
 def itinerary_agent(state: TravelState):
     trip_length = state.get("duration_days") or 3
     user_query = state["user_query"] + "\nDestination: " + state.get("destination", "")
+    pricing = turn_budget(state)
+    user_query += ("\nPlanning constraints in USD for the party: "
+                   f"cap {pricing['cap_usd']}, flight estimate {flight_label(pricing['flight'])}, "
+                   f"hotel nightly {pricing['hotel_nightly_usd']}, remaining activities, food and transit "
+                   f"target for the trip {pricing['flexible_target']}. None means unknown. "
+                   "Prefer low-cost activities when funds are tight. Do not quote a trip total.")
     flight_results = state.get("flight_results", "")
     hotel_results = state.get("hotel_results", "")
     weather_results = state.get("weather_results", "")

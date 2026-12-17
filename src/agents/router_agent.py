@@ -8,6 +8,9 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from src.clients.llm import get_llm
 from src.graph.state import TravelState
+from src.utils.budget_input import pricing_for_turn
+from src.utils.flight_prices import user_fare
+from src.utils.hotel_rates import hotel_prices
 
 log = logging.getLogger(__name__)
 
@@ -86,7 +89,7 @@ def _extract_duration_from_query(query: str) -> int:
 def _extract_travelers_from_query(query: str) -> int:
     """Extract traveler count. Returns 0 if not found."""
     q = query.lower()
-    for pattern in [r'(\d+)\s+people', r'(\d+)\s+traveler', r'(\d+)\s+person', r'for\s+(\d+)\b(?!\s*(?:days?|nights?|hours?|weeks?)\b)']:
+    for pattern in [r'(\d+)\s+people', r'(\d+)\s+traveler', r'(\d+)\s+person', r'for\s+(\d+)\b(?![,.]\d|\s*(?:days?|nights?|hours?|weeks?|dollars?|rupees?|yen|usd|inr|jpy)\b)']:
         m = re.search(pattern, q)
         if m:
             return int(m.group(1))
@@ -157,19 +160,49 @@ def router_agent(state: TravelState) -> dict:
         duration = _extract_duration_from_query(query) or duration
         start = _extract_start_date_from_query(query) or start
     travelers = _extract_travelers_from_query(query) or state.get("travelers", 0)
+    new_destination = dest.casefold() != previous_dest.casefold()
+    pricing = pricing_for_turn(state, reset=new_destination)
     plan = {
+        "pricing": pricing,
         "origin": _extract_origin_from_query(query) or state.get("origin", ""),
         "destination": dest, "duration_days": duration, "travelers": travelers,
         "trip_start_date": start, "itinerary_warning": "", "target_day": None,
     }
-    changed = (dest.casefold() != state.get("destination", "").casefold()
+    changed = (new_destination
+               or plan["origin"] != state.get("origin", "")
+               or travelers != state.get("travelers", 0)
                or duration != state.get("duration_days", 0)
                or start != state.get("trip_start_date", ""))
 
+    choice = re.search(r"\b(?:use|select|choose|pick)\s+(?:flight|hotel)(?: option)?\s*#?(\d+)\b", q)
+    if changed or ("flight" in research and not choice):
+        pricing.pop("flight_id", None)
+    if changed or ("hotel" in research and not choice):
+        pricing.pop("hotel_id", None)
+    if choice and not changed:
+        kind = "flight" if "flight" in choice[0] else "hotel"
+        if kind == "flight":
+            available = {fare["id"] for fare in state.get("flight_options", [])
+                         if fare["coverage"] == pricing.get("coverage", "return")
+                         and (not pricing.get("cabin") or pricing["cabin"] == fare["cabin"])}
+        else:
+            available = hotel_prices(state.get("hotel_results"))
+        if choice[1] in available:
+            pricing[kind + "_id"] = choice[1]
+        else:
+            pricing["selection_warning"] = f"That {kind} option is unavailable. Choose a listed, priced option."
+        research = [name for name in research if name != kind]
+    custom = user_fare(query, plan)
+    if custom:
+        plan.update(flight_options=[custom], flight_results="Using your supplied fare.")
+        pricing["flight_id"] = "1"
+        research = [name for name in research if name != "flight"]
+
     def full_plan():
-        return {**plan, "route": "new_plan", "research_agents": list(RESEARCH),
+        agents = [name for name in RESEARCH if name != "flight" or not custom]
+        return {"flight_options": [], **plan, "route": "new_plan", "research_agents": agents,
                 "itinerary_mode": "rebuild", "itinerary": "",
-                **{name + "_results": "" for name in RESEARCH}}
+                **{name + "_results": "" for name in agents}}
 
     if changed or not state.get("itinerary"):
         return full_plan()
@@ -189,7 +222,7 @@ def router_agent(state: TravelState) -> dict:
         plan["target_day"] = int(day[1])
     elif edit_plan or (not summary and (activity or (explicit and not research))):
         mode = "rebuild"
-    elif not research and not summary:
+    elif not research and not summary and not (choice or custom) and pricing == state.get("pricing"):
         if re.search(r"\b(morning|afternoon|evening)\b", q):
             mode = "rebuild"
         else:

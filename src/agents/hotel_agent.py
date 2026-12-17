@@ -32,6 +32,8 @@ from src.clients.llm import get_llm
 from src.graph.state import TravelState
 from src.mcp_servers.remote import tavily_mcp_search
 from src.utils.async_utils import bump_llm_calls, run_async, unwrap
+from src.utils.hotel_rates import nightly_usd, snippet_rate
+from src.utils.budget_input import research_constraints
 
 log = logging.getLogger(__name__)
 
@@ -73,6 +75,7 @@ STRICT RULES:
 - Only include genuine hotels, hostels, resorts or serviced apartments.
 - DISCARD: tour packages, day-trip products, travel agencies, review-aggregator list pages (e.g. TripAdvisor top-10 articles), and any item that bundles multiple hotels.
 - DISCARD: navigation crumbs, button labels, and website UI text (words like "Bestseller", "New", "Pre-BookOnly", "Comingsoon", "Optional Excursions").
+- Use only explicitly USD nightly prices from search results. Never convert foreign prices or use a budget as a price.
 - If a price mentions "per person" for a multi-day package, it is NOT a nightly rate — set price_per_night_usd to null.
 - Write summary in clean, plain English. No markdown symbols, no slashes, no raw HTML.
 - If fewer than 3 real hotels are identifiable, return however many you can find (even 1 is fine).
@@ -150,21 +153,10 @@ def _legacy_extract(search_results: dict) -> list[dict]:
         if len(content) > 300:
             content = content[:297] + "..."
 
-        price = None
-        for word in content.split():
-            if "$" in word or "usd" in word.lower():
-                try:
-                    price_str = "".join(c for c in word if c.isdigit() or c == ".")
-                    if price_str:
-                        price = float(price_str)
-                        break
-                except ValueError:
-                    pass
-
         formatted.append({
             "name":               title,
             "city":               "",
-            "price_per_night_usd": price,
+            "price_per_night_usd": snippet_rate(content),
             "rating":             None,
             "summary":            content,
             "url":                url,
@@ -202,12 +194,15 @@ def hotel_agent(state: TravelState):
     # 2. Try LLM-based structured extraction first
     llm_used = 0
     try:
-        formatted_hotels = extract_hotels_with_llm(hotel_results, user_query)
+        formatted_hotels = extract_hotels_with_llm(hotel_results, anchored_query + "\nConstraints: " + research_constraints(state))
         llm_used = 1
         log.info("hotel_agent: LLM extraction returned %d hotels", len(formatted_hotels))
     except Exception as exc:
         log.warning("hotel_agent: LLM extraction failed (%s), falling back to regex", exc)
         formatted_hotels = _legacy_extract(hotel_results)
+
+    for hotel in formatted_hotels:
+        hotel["price_per_night_usd"] = nightly_usd(hotel.get("price_per_night_usd"))
 
     return {
         "hotel_results": json.dumps(formatted_hotels),

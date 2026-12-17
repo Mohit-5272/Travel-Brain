@@ -3,13 +3,13 @@
 ###############################################################################
 # Stage 1: Build React frontend
 ###############################################################################
-FROM node:20-slim AS frontend-builder
+FROM node:22-bookworm-slim AS frontend-builder
 
 WORKDIR /build/client
 
 # Install client dependencies first (cached layer)
 COPY client/package.json client/package-lock.json ./
-RUN npm ci --ignore-scripts
+RUN npm ci --include=dev
 
 # Copy client source and build
 COPY client/ ./
@@ -18,13 +18,18 @@ RUN npm run build
 
 
 ###############################################################################
-# Stage 2: Install Python dependencies via uv
+# Shared interpreter paths keep virtualenv symlinks valid in the runtime.
 ###############################################################################
-FROM python:3.11-slim-bookworm AS python-builder
+FROM node:22-bookworm-slim AS python-base
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends python3.11 python3.11-venv curl ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
 
 # Copy uv directly from its official image — no pip round-trip needed
 COPY --from=ghcr.io/astral-sh/uv:0.9.17 /uv /uvx /bin/
 
+FROM python-base AS python-builder
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
     UV_PYTHON_DOWNLOADS=never
@@ -35,24 +40,13 @@ WORKDIR /app
 # on every build where dependencies have not changed.
 COPY pyproject.toml uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-install-project --no-dev
+    uv sync --python /usr/bin/python3.11 --frozen --no-install-project --no-dev
 
 
 ###############################################################################
 # Stage 3: Runtime — Node.js + Python in one slim image
 ###############################################################################
-FROM node:20-slim AS runtime
-
-# Install Python 3.11, curl (healthcheck), and clean up apt lists
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
-        python3.11 \
-        python3.11-venv \
-        curl \
-    && rm -rf /var/lib/apt/lists/*
-
-# Copy uv + uvx so Express can call `uv run python run_agent.py`
-COPY --from=ghcr.io/astral-sh/uv:0.9.17 /uv /uvx /bin/
+FROM python-base AS runtime
 
 # Run as a non-root user for security.
 # The Python MCP child processes inherit this user too.
@@ -68,8 +62,8 @@ ENV PYTHONUNBUFFERED=1 \
     UV_TOOL_DIR=/home/app/.local/share/uv/tools \
     # Express.js binds to 0.0.0.0 inside the container
     HOST=0.0.0.0 \
-    NODE_ENV=production \
-    NODE_PORT=5000
+    CACHE_ENABLED=false \
+    NODE_ENV=production
 
 WORKDIR /app
 
@@ -77,8 +71,8 @@ WORKDIR /app
 COPY --from=python-builder --chown=app:app /app/.venv /app/.venv
 
 # The aviationstack MCP server is launched at runtime with `uvx aviationstack-mcp`.
-# Pre-installing it here means the first flight request is instant, and the
-# container works even if outbound PyPI access is blocked.
+# Warm the tool cache when available. The first flight request may still
+# need network access if installation falls back to uvx.
 # mcp<2 pin: aviationstack-mcp uses the v1 FastMCP API renamed in mcp 2.x.
 # It requires Python >= 3.13, so uv provisions that interpreter for the tool
 # environment only; the app itself still runs on 3.11.
@@ -106,11 +100,10 @@ COPY --from=frontend-builder --chown=app:app /build/client/dist ./client/dist/
 
 USER app
 
-# Express.js listens on NODE_PORT (default 5000).
-# Render overrides PORT — see server/index.js which reads NODE_PORT || PORT.
+# Match Express precedence. Compose sets NODE_PORT and Render supplies PORT.
 EXPOSE 5000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
-    CMD curl --fail --silent http://127.0.0.1:${NODE_PORT:-5000}/health || exit 1
+    CMD curl --fail --silent "http://127.0.0.1:${NODE_PORT:-${PORT:-5000}}/health" || exit 1
 
 CMD ["node", "server/index.js"]

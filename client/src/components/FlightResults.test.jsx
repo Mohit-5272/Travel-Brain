@@ -3,6 +3,15 @@ import { render, screen } from '@testing-library/react';
 import { FlightResults } from './FlightResults';
 
 describe('FlightResults', () => {
+  it('shows the selected Japan estimate once for the whole group', () => {
+    const fare = { id: '1', source: 'estimate', travelers: 2, coverage: 'return',
+      basis: 'per_person', currency: 'USD', amount: '400', high: '400',
+      legs: [{ from: 'Delhi', to: 'Japan' }, { from: 'Japan', to: 'Delhi' }] };
+    render(<FlightResults data={{ ...fare, options: [fare], total_price: '$800.00' }} />);
+    expect(screen.getByText('$800.00')).toBeInTheDocument();
+    expect(screen.getByText(/No live quote/)).toBeInTheDocument();
+    expect(screen.getByText(/USD 400 per person/)).toBeInTheDocument();
+  });
   const validFlightData = {
     legs: [
       {

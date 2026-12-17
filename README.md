@@ -51,7 +51,7 @@ The system features a **Router Agent** that intelligently dispatches work to the
 - **Selective editing** preserves unrelated itinerary days. A failed or out-of-range day edit leaves the prior itinerary intact.
 - **Private history** keeps the five most recently saved trips per browser session. Selecting a trip restores its saved result and conversation thread.
 - **Calendar export** uses the complete itinerary even when the current reply displays a single day.
-- **Streaming progress** marks skipped steps as Retained. Redis caching is optional.
+- **Streaming progress** marks skipped steps as Retained. Redis caching is disabled by default.
 
 ## 🏗️ Architecture <a name = "architecture"></a>
 
@@ -96,7 +96,6 @@ The itinerary step runs only for new plans, rebuilds and edits. For a hotel-only
 - 📡 **SSE streaming** — real-time agent progress delivered via Server-Sent Events; `{ type: "progress" }` per node; `active_agents` list drives retained-vs-running UI logic
 - 💾 **Persistent state** — LangGraph checkpointer saves full `TravelState` to PostgreSQL per `thread_id`
 - **Session persistence** uses PostgreSQL for encrypted session data, owner-scoped trip snapshots and LangGraph checkpoints.
-- 🚀 **Redis caching** — configurable TTLs per resource type (airports: 7d, hotels: 6h, visa: 6h, weather: 10m)
 - 🐳 **Docker deployment** — multi-stage build with non-root user
 - 🏥 **Health checks** — `/health` endpoint for container orchestration
 - 🔄 **Graceful fallbacks** — AviationStack free-tier restrictions detected and handled; Redis down = transparent fallthrough to live APIs
@@ -111,7 +110,6 @@ The itinerary step runs only for new plans, rebuilds and edits. For a hotel-only
 - **Node.js 22.12+** and **npm** for the Vite client
 - **[uv](https://docs.astral.sh/uv/)** — Python package manager
 - **PostgreSQL** — local or cloud ([Neon](https://neon.tech/), [Render](https://render.com/), [Supabase](https://supabase.com/))
-- **Redis** (optional) — for caching API responses
 - **API keys** (all have free tiers):
   - [Groq](https://console.groq.com/) — LLM inference
   - [Tavily](https://tavily.com/) — hotel search + visa search
@@ -138,15 +136,8 @@ This creates a virtual environment at `.venv` and installs all packages from `py
 **3. Install Node.js dependencies**
 
 ```bash
-# Server (Express.js backend)
-cd server
-npm install
-cd ..
-
-# Client (React frontend)
-cd client
-npm install
-cd ..
+npm ci --prefix server
+npm ci --prefix client --include=dev
 ```
 
 **4. Configure environment variables**
@@ -172,13 +163,12 @@ OPENWEATHER_API_KEY=xxxxxxxxxxxxx
 # ---- LangGraph checkpointer + trips DB ----
 DATABASE_URL=postgresql://user:password@host:5432/dbname
 
-# ---- Redis cache (optional) ----
-REDIS_URL=redis://localhost:6379/0
-CACHE_ENABLED=true
+# No Redis service is required
+CACHE_ENABLED=false
 
 # ---- Server ----
 HOST=127.0.0.1
-NODE_PORT=5000
+PORT=5000
 SESSION_SECRET=replace_with_a_unique_random_secret
 ```
 
@@ -195,25 +185,14 @@ SESSION_SECRET=replace_with_a_unique_random_secret
 | `AVIATIONSTACK_API_KEY` | ✅ | Flight/airport data | — |
 | `OPENWEATHER_API_KEY` | ✅ | Weather forecasts | — |
 | `GROQ_MODEL` | ❌ | LLM model identifier | `openai/gpt-oss-20b` |
-| `REDIS_URL` | ❌ | Cache server connection string | `redis://localhost:6379/0` |
-| `CACHE_ENABLED` | ❌ | Enable/disable Redis caching | `true` |
+| `REDIS_URL` | ❌ | Cache server connection string | Disabled when unset |
+| `CACHE_ENABLED` | ❌ | Opt in to Redis caching with a configured `REDIS_URL` | `false` |
 | `CACHE_RECONNECT_SECONDS` | ❌ | Seconds before retrying failed Redis | `60` |
 | `HOST` | ❌ | Server bind address | `127.0.0.1` |
 | `NODE_PORT` or `PORT` | Optional | Express port. `NODE_PORT` takes precedence. | `5000` |
-| `APP_PORT` | ❌ | Host-side port for Docker Compose | `8000` |
+| `APP_PORT` | ❌ | Host-side port for Docker Compose | `5000` fallback, `8000` in the example |
 | `LANGCHAIN_TRACING_V2` | ❌ | LangSmith tracing (optional) | — |
 | `LANGCHAIN_API_KEY` | ❌ | LangSmith API key (optional) | — |
-
-**Optional cache TTL overrides (seconds):**
-
-```dotenv
-# CACHE_TTL_AIRPORTS=604800   # 7 days
-# CACHE_TTL_AIRLINES=604800   # 7 days
-# CACHE_TTL_HOTELS=21600      # 6 hours
-# CACHE_TTL_VISA=21600        # 6 hours
-# CACHE_TTL_FORECAST=3600     # 1 hour
-# CACHE_TTL_WEATHER=600       # 10 minutes
-```
 
 **5. Setup PostgreSQL database**
 
@@ -252,131 +231,68 @@ Open **http://127.0.0.1:5000** in your browser.
 
 ### Docker Installation
 
-```bash
-# Copy .env file
-cp .env.example .env
-# Edit .env with your API keys
+Compose starts only **app**. Provision PostgreSQL separately. Set `DATABASE_URL` to a host reachable from the container. With Docker Desktop, use `host.docker.internal` for a database on your computer. Inside the container, `localhost` refers to the container itself.
 
-# Build and start all services
-docker compose up -d
+Set a unique `SESSION_SECRET` in the root `.env`. Follow the [database rollout guide](server/db/README.md) first for a legacy installation. Run these commands from the repository root.
 
-# View logs
+```sh
+docker compose config --quiet
+docker compose up -d --build
+docker compose ps
 docker compose logs -f app
-
-# Stop services
-docker compose down
 ```
 
-This starts:
-- **app** — TravelBrain Python/Express backend (port 8000)
-- **redis** — Cache server (port 6379)
-
-This Compose configuration expects a separately provisioned PostgreSQL database. Supply its container-accessible URL and a stable session secret. For HTTPS set `COOKIE_SECURE=true` and configure trusted proxy hops for the actual network.
+The example `APP_PORT=8000` publishes http://localhost:8000. When `APP_PORT` is unset, the host port defaults to 5000. Inside Compose, Express always listens on 5000. Stop the stack with `docker compose down`.
 
 ## 🚀 Deployment <a name = "deployment"></a>
 
-### Vercel (Frontend) + Render (Backend)
+### Vercel frontend and Render backend
 
-This is the recommended production deployment strategy.
+1. **Render** — Build the root `Dockerfile` as a web service. Leave `NODE_PORT` unset so the application and container health check use the platform's `PORT`. Use `/health` as the probe. Supply the server configuration below and the provider keys from the [installation section](#getting_started) through the hosting environment.
+2. **HTTPS sessions** — Set `COOKIE_SECURE=true`. When TLS terminates at a trusted proxy, set `TRUST_PROXY_HOPS` to the verified proxy depth and restrict direct access to the backend. Check that the browser receives and sends the same `travelbrain_session` cookie on successive requests.
+3. **Vercel** — Use the repository root as the project root. Select Node.js 22 and let [vercel.json](vercel.json) control installation, building and output. Check that **both** rewrites point to the intended backend. The checked-in origin is `https://travelbrain-api.onrender.com`. Change both destinations together if your service uses another hostname.
+4. **Verify before cutover** — Open `/health` through the frontend and check `ready` and `missing` in the JSON. Verify a streamed plan ends with `trip_saved`. Reload, reopen it, then check that another browser profile has separate history. See the [verification and rollback guide](server/db/README.md).
 
-**Backend on Render:**
+| Vercel setting | Value |
+| --- | --- |
+| Install command | `npm ci --prefix client --include=dev` |
+| Build command | `npm --prefix client run build` |
+| Output directory | `client/dist` |
+| API rewrite | `/api/:path*` |
+| Health rewrite | `/health` |
 
-1. Create a new **Web Service** on [Render](https://render.com/)
-2. Connect your GitHub repository
-3. Configure:
-   - **Environment**: Docker
-   - **Health Check Path**: `/health`
-4. Add environment variables (all your API keys from `.env`)
-5. Deploy
+Keep API keys, database URLs and session secrets on the backend. The client calls relative URLs. No frontend API key or base URL variable is needed.
 
-Render will build the Docker image, bind to port 10000 (override with `PORT`), and provide a URL like `https://travelbrain-api.onrender.com`.
-
-**Frontend on Vercel:**
-
-1. The checked-in `vercel.json` references a missing `scripts/build-frontend.sh`. Before deploying, configure a client build with `npm ci --prefix client && npm --prefix client run build` and output directory `client/dist`. Point both API and health rewrites at the same verified backend. Example API rewrite
-
-```json
-{
-  "rewrites": [
-    {
-      "source": "/api/:path*",
-      "destination": "https://your-render-app.onrender.com/api/:path*"
-    }
-  ]
-}
-```
-
-2. Deploy:
-
-```bash
-vercel --prod
-```
-
-**Environment variables for Render:**
-
-```
-GROQ_API_KEY=gsk_xxxxxxxxxxxxx
-DATABASE_URL=postgresql://user:pass@host:5432/db
-TAVILY_API_KEY=tvly-xxxxxxxxxxxxx
-AVIATIONSTACK_API_KEY=xxxxxxxxxxxxx
-OPENWEATHER_API_KEY=xxxxxxxxxxxxx
-REDIS_URL=redis://:password@redis-host:6379
+```dotenv
 NODE_ENV=production
+HOST=0.0.0.0
 SESSION_SECRET=replace_with_a_unique_random_secret
 COOKIE_SECURE=true
-HOST=0.0.0.0
-PORT=10000
+DATABASE_URL=postgresql://user:password@host:5432/database
+CACHE_ENABLED=false
+LANGCHAIN_TRACING_V2=false
 ```
 
-### Docker Compose (Self-Hosted)
+### Docker Compose (self-hosted)
 
-```bash
-# Production
-docker compose up -d
-
-# With local PostgreSQL
-docker compose --profile local-db up -d
-
-# Update after git pull
-docker compose down
-docker compose build --no-cache
-docker compose up -d
-```
-
-**Nginx reverse proxy example:**
+Use the same Compose commands as above. Set `COOKIE_SECURE=true` behind HTTPS. The example below belongs inside a TLS-enabled Nginx server block on the Docker host. Match the upstream port to `APP_PORT`. Forward the scheme and disable buffering for live progress. Keep query strings out of access logs because the streaming endpoint accepts the question in its URL.
 
 ```nginx
-server {
-    listen 80;
-    server_name travelbrain.example.com;
-
-    location / {
-        proxy_pass http://localhost:8000;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection 'upgrade';
-        proxy_set_header Host $host;
-        proxy_cache_bypass $http_upgrade;
-    }
+location / {
+    proxy_pass http://127.0.0.1:8000;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_buffering off;
+    proxy_read_timeout 660s;
+    access_log off;
 }
 ```
 
-### Redis Setup
+### Cache configuration
 
-**Option 1: Redis Cloud (recommended for production)**
-
-1. Create a free database at [Redis Cloud](https://redis.com/try-free/)
-2. Set `REDIS_URL=redis://:password@redis-12345.c123.us-east-1-1.ec2.cloud.redislabs.com:12345`
-
-**Option 2: Local Redis**
-
-```bash
-docker run -d -p 6379:6379 redis:7-alpine
-```
-
-**Option 3: Render Key-Value Store**
-
-Create a **Key Value** service on Render and use the **Internal URL** for `REDIS_URL`.
+Keep `CACHE_ENABLED=false` and leave `REDIS_URL` unset locally and on Render. No Redis or Render Key Value service is required. The health response should show `cache.enabled` and `cache.connected` as false. PostgreSQL stores sessions, trip history and checkpoints. Repeated research may make additional provider calls.
 
 ### PostgreSQL Setup
 
@@ -456,6 +372,16 @@ The full result card contains these sections
 
 The router runs first and the final agent assembles the plan once. **Retained** identifies skipped steps. Every successful follow-up updates the same history card.
 
+### Trip budgets and fares
+
+Try `Plan a 5-day trip to Japan from Delhi for 2 people with a budget of $2,000`. The builder uses USD. The cap covers everyone unless you specify `per person`. Follow up with `Find cheaper hotels`, `Change my budget to $2,500` or `Remove the budget`. A nightly hotel limit or a flight limit stays separate from the trip cap.
+
+The planner prices one complete journey, normally a round trip. AviationStack supplies airport and airline information. Model fares are estimates. To supply a known price, say `My return flight costs $800 total` or `My return flight costs $400 per person`. To choose a listed alternative, say `Use flight option 2`. Missing fares leave the full cost unconfirmed. Refresh flights on older trips to get structured options.
+
+The estimate includes one nightly hotel rate, daily allowances of $50 for activities, $40 for meals and $20 for transport per traveler, and a 15% buffer. Missing hotel prices use a labeled $100 nightly estimate. The flight allowance reserves room for that buffer. An over-budget itinerary shows the shortfall without discounting prices.
+
+USD, INR and JPY are supported for fares and limits. For conversion, provide a rate in the trip chat using the format `1 USD = 150 JPY` or set `TRAVEL_FX_RATES` in the server environment. Use current local currency units per USD and an ISO date. The example rate is illustrative. Future dates and rates older than seven days are rejected. No automatic exchange-rate feed is configured.
+
 ### Saved Trips Sidebar
 
 A browser session keeps its five most recently saved trips. Tabs sharing the cookie share history. Another browser profile starts with separate history. Select a card to reopen its latest question and snapshot after a reload. **New trip** clears the active conversation and keeps saved cards.
@@ -518,20 +444,14 @@ If you prefer structured input:
 
 ### Running in Development Mode
 
-**Terminal 1: Start Redis (optional, but recommended)**
-
-```bash
-docker run -d -p 6379:6379 redis:7-alpine
-```
-
-**Terminal 2: Start Express backend**
+**Terminal 1: Start Express backend**
 
 ```bash
 cd server
 npm run dev  # Uses nodemon for auto-reload
 ```
 
-**Terminal 3: Start Vite dev server**
+**Terminal 2: Start Vite dev server**
 
 ```bash
 cd client
@@ -628,7 +548,6 @@ The visa agent uses Tavily search. If results are empty:
 
 1. Check `TAVILY_API_KEY` is set correctly
 2. Verify Tavily free-tier quota hasn't been exhausted (1000 searches/month)
-3. Enable Redis caching to avoid re-searching the same route: `CACHE_ENABLED=true`
 
 If origin/destination aren't extracted, the visa query defaults to generic terms. Mention both cities explicitly: *"Plan a trip from London to Japan"*.
 </details>
@@ -640,7 +559,6 @@ If origin/destination aren't extracted, the visa query defaults to generic terms
 → The flight agent detects `"function_access_restricted"` and provides generic guidance instead.
 
 **Tavily free tier**: 1000 searches/month.
-→ Enable Redis caching to minimize repeat searches.
 </details>
 
 <details>
@@ -650,7 +568,7 @@ Response time depends on provider latency, caching and the number of days genera
 
 **If consistently > 2 minutes:**
 
-1. **Enable Redis caching**
+1. Check provider quotas and retry delays.
 2. **Check Groq status** — Groq is typically fast; check https://status.groq.com
 3. **Reduce trip length** — 10+ day itineraries generate more parallel LLM calls
 </details>
@@ -675,63 +593,13 @@ If the start date is missing, the export falls back to today's date.
 <details>
 <summary><b>Docker build fails</b></summary>
 
-**Error: "no space left on device"**
-
-```bash
-docker system prune -a --volumes
-```
-
-**Error: uv cannot find Python 3.11**
-
-Ensure the base image in `Dockerfile` matches:
-
-```dockerfile
-FROM python:3.11-slim-bookworm
-```
-</details>
-
-<details>
-<summary><b>Redis connection refused</b></summary>
-
-```
-Error: Connection refused [Errno 61] Connection refused
-```
-
-**Fixes:**
-
-1. **Disable caching** (temporary):
-   ```dotenv
-   CACHE_ENABLED=false
-   ```
-
-2. **Start Redis**:
-   ```bash
-   docker run -d -p 6379:6379 redis:7-alpine
-   ```
-
-3. In Docker Compose, use the service name:
-   ```dotenv
-   REDIS_URL=redis://redis:6379/0
-   ```
+Inspect disk use with `docker system df`. Keep database volumes and backups intact. For an interpreter error, confirm both the Python builder and runtime inherit `python-base` and use `/usr/bin/python3.11`. Verify the lockfile with `npm ci --prefix client --include=dev` before rebuilding.
 </details>
 
 <details>
 <summary><b>Vercel deployment 404s</b></summary>
 
-**Symptom**: API calls fail with CORS errors
-
-**Fix**: Update `vercel.json` with your Render backend URL:
-
-```json
-{
-  "rewrites": [
-    {
-      "source": "/api/:path*",
-      "destination": "https://your-app.onrender.com/api/:path*"
-    }
-  ]
-}
-```
+For a missing homepage, check the repository root setting and confirm `client/dist/index.html` exists after the build. For missing API responses, compare the `/health` and `/api/:path*` rewrites with the deployed API hostname. If the page loads but sessions do not persist, check the secure cookie and proxy configuration.
 </details>
 
 <details>
@@ -759,16 +627,16 @@ Contributions are welcome! This is an actively developed project.
 1. **Fork and clone**
 
 ```bash
-git clone https://github.com/your-username/TravelBrain-Multi-Agent-AI-Travel-Planner.git
-cd TravelBrain-Multi-Agent-AI-Travel-Planner
+git clone https://github.com/your-username/Travel-Brain.git
+cd Travel-Brain
 ```
 
 2. **Install dependencies**
 
 ```bash
 uv sync
-cd server && npm install && cd ..
-cd client && npm install && cd ..
+npm ci --prefix server
+npm ci --prefix client --include=dev
 ```
 
 3. **Create a feature branch**
@@ -789,10 +657,10 @@ git checkout -b feature/your-feature-name
 
 ```bash
 # Frontend tests
-cd client && npm test
+npm --prefix client test
 
 # Build check
-cd client && npm run build
+npm --prefix client run build
 
 # Manual Python test
 uv run python -m src.graph.runner
@@ -809,7 +677,7 @@ git diff --cached | grep -i "api_key\|password\|secret"
 
 **Testing:**
 - [ ] Expand coverage of ambiguous travel requests
-- [ ] E2E tests with Playwright
+- [ ] Expand the optional Playwright tests to mobile layouts
 - [ ] Load testing the SSE streaming endpoint
 
 **Enhancements:**
@@ -835,7 +703,6 @@ git diff --cached | grep -i "api_key\|password\|secret"
 **Infrastructure:**
 - [Model Context Protocol](https://modelcontextprotocol.io/) — standardized LLM-tool integration
 - [PostgreSQL](https://www.postgresql.org/) — reliable persistence (checkpoints + trips)
-- [Redis](https://redis.io/) — high-performance caching
 - [Docker](https://www.docker.com/) — containerization
 
 **Frontend:**

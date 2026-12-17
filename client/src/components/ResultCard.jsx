@@ -162,7 +162,7 @@ export function ResultCard({ result, query }) {
     : turn.itinerary === "edit" && !result.itinerary_warning
       ? daySection(result.itinerary || "", turn.day) : "";
   const budget = !full && (show("hotel") || show("flight"))
-    ? planOverview(result).match(/## Estimated Budget[\s\S]*?(?=\n---|$)/)?.[0] : "";
+    ? result.budget_markdown || planOverview(result).match(/## Estimated Budget[\s\S]*?(?=\n---|$)/)?.[0] : "";
 
   const data = { ...result, __query: query };
   const hasSummaryJSON = tryParseJSON(result.summary_json);
