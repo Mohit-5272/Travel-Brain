@@ -19,8 +19,6 @@
  * handles the MdBlock fallback via ResultSection).
  */
 
-import Markdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 
 /** Render N filled + empty stars for a 0-5 rating */
 function StarRating({ rating }) {

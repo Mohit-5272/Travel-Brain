@@ -2,7 +2,7 @@
 
 PERFORMANCE NOTE: The previous version made 4 parallel LLM calls to
 re-format flight/hotel/weather data that the React UI already renders
-natively (FlightResults.jsx, WeatherResults.jsx, etc.).
+natively in the result card.
 Those 4 calls have been replaced with pure-Python string building.
 Only the trip-summary section still uses the LLM (1 call instead of 4).
 """
@@ -13,13 +13,13 @@ from time import monotonic
 from typing import Optional
 
 from langchain_core.messages import HumanMessage, SystemMessage
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from src.agents.prompts import FINAL_SYSTEM_PROMPT
 from src.clients.llm import get_llm
 from src.graph.state import TravelState
 from src.utils.async_utils import bump_llm_calls
-from src.utils.trip_budget import compute_budget, render_budget, turn_budget
+from src.utils.trip_budget import render_budget, turn_budget
 
 log = logging.getLogger(__name__)
 

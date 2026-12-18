@@ -1,11 +1,11 @@
 """Google Flights via SerpApi MCP. Only normalized fields leave the flight agent."""
-import json
 from contextlib import asynccontextmanager
 
 from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 
 from src.mcp_servers.config import REMOTE_SERVERS
+from src.mcp_servers.serpapi import decode_payload
 
 
 class FlightSearchError(Exception):
@@ -13,13 +13,7 @@ class FlightSearchError(Exception):
 
 
 def decode_result(result):
-    payload = result.structuredContent or {}
-    payload = payload.get("result", payload) or (result.content[0].text if result.content else "")
-    if isinstance(payload, str):
-        try:
-            payload = json.loads(payload)
-        except ValueError:
-            payload = {"error": payload}
+    payload = decode_payload(result, plain_text_error=True)
     if not isinstance(payload, dict):
         raise FlightSearchError("Unexpected response from Google Flights.")
     if result.isError or "error" in payload:

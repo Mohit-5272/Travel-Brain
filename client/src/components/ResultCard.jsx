@@ -1,3 +1,4 @@
+import { tryParseJSON } from '../utils/json.js';
 import { useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from 'remark-gfm';
@@ -14,12 +15,8 @@ function toText(value) {
   if (value === null || value === undefined) return "";
   
   if (typeof value === "string") {
-    try {
-      const parsed = JSON.parse(value);
-      return toText(parsed);
-    } catch {
-      return value.trim();
-    }
+    const parsed = tryParseJSON(value, value);
+    return parsed === value ? value.trim() : toText(parsed);
   }
   
   if (typeof value === "number" || typeof value === "boolean") return String(value);
@@ -83,11 +80,6 @@ function toText(value) {
   }
   
   return String(value);
-}
-
-function tryParseJSON(value) {
-  if (!value || typeof value !== 'string') return typeof value === 'object' ? value : null;
-  try { return JSON.parse(value); } catch { return null; }
 }
 
 function EmptyBlock({ text }) {

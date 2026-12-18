@@ -2,9 +2,8 @@ import unittest
 from datetime import date
 from langchain_core.messages import AIMessage, HumanMessage
 
-from src.agents.final_agent import compute_budget
 from src.utils.budget_input import pricing_for_turn
-from src.utils.trip_budget import calculate, render_budget
+from src.utils.trip_budget import calculate, compute_budget, render_budget
 from src.utils.flight_prices import validate_option
 
 

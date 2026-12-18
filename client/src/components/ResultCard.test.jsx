@@ -2,6 +2,30 @@ import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { ResultCard } from './ResultCard';
 
+describe('Weather in the trip result', () => {
+  it('renders saved weather JSON with current conditions and a forecast table', () => {
+    const weather = {
+      current: { city: 'Paris', temperature_c: 18, condition: 'Clear' },
+      daily: [{ date: '2030-06-01', high_c: 22, low_c: 11, note: 'Sunny' }],
+    };
+    render(<ResultCard result={{ weather_results: JSON.stringify(weather) }} />);
+    expect(screen.getByRole('heading', { name: 'Current Weather in Paris' })).toBeTruthy();
+    expect(screen.getByRole('cell', { name: 'Sunny' })).toBeTruthy();
+  });
+
+  it('renders forecast markdown on a full trip', () => {
+    render(<ResultCard result={{ weather_results: '**Tokyo** — light rain' }} />);
+    expect(screen.getByRole('heading', { name: /Weather Forecast/ })).toBeTruthy();
+    expect(screen.getByText('Tokyo').tagName).toBe('STRONG');
+  });
+
+  it('shows the fallback for a weather follow-up without a forecast', () => {
+    const turn = { route: 'weather', research: ['weather'], itinerary: 'preserve' };
+    render(<ResultCard result={{ turn, weather_results: '' }} />);
+    expect(screen.getByText('Weather information is currently unavailable.')).toBeTruthy();
+  });
+});
+
 describe('ResultCard - Table Rendering', () => {
   it('should render markdown tables with remark-gfm plugin', () => {
     const mockResult = {

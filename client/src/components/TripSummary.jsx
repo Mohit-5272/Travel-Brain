@@ -1,3 +1,4 @@
+import { tryParseJSON } from '../utils/json.js';
 import { useMemo } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -21,16 +22,7 @@ import { normalizeMarkdown } from '../utils/markdown.js';
  */
 export function TripSummary({ data }) {
   // Try parsing JSON, fallback to markdown if parsing fails
-  const summaryData = useMemo(() => {
-    if (typeof data === 'string') {
-      try {
-        return JSON.parse(data);
-      } catch {
-        return null;
-      }
-    }
-    return data;
-  }, [data]);
+  const summaryData = useMemo(() => tryParseJSON(data), [data]);
 
   // Fallback to markdown renderer if parsing fails
   if (!summaryData || typeof summaryData !== 'object') {

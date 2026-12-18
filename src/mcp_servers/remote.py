@@ -5,11 +5,11 @@ Google Hotels and visa searches through SerpApi, plus Tavily web search.
 """
 
 import asyncio
-import json
 
 from src.clients.cache import async_cached
 from src.config.settings import CACHE_TTL_HOTELS, SERPAPI_API_KEY
 from src.mcp_servers.config import get_client, load_tools, require_tools
+from src.mcp_servers.serpapi import decode_payload
 from src.utils.hotel_rates import google_hotel_records
 
 SERVER_NAME = "tavily"
@@ -24,10 +24,7 @@ async def _serpapi_search(params: dict) -> dict:
         response = await session.call_tool("search", {"params": params, "mode": "complete"})
     if response.isError:
         raise ValueError("SerpApi search failed")
-    payload = response.structuredContent or {}
-    payload = payload.get("result", payload) or (response.content[0].text if response.content else "")
-    if isinstance(payload, str):
-        payload = json.loads(payload)
+    payload = decode_payload(response)
     if not isinstance(payload, dict) or "error" in payload:
         raise ValueError("SerpApi search unavailable")
     return payload
