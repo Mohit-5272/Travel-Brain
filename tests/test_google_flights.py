@@ -1,6 +1,7 @@
 import asyncio
 import json
 import unittest
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -9,7 +10,7 @@ from src.agents.flight_agent import flight_agent
 from src.agents.router_agent import router_agent
 from src.graph.runner import trip_result
 from src.mcp_servers.flights import FlightSearchError, decode_result
-from src.utils.google_flights import collect_options, search_params
+from src.utils.google_flights import airports, collect_options, resolve, search_params
 from src.utils.trip_budget import turn_budget
 
 
@@ -122,6 +123,53 @@ class Flights(unittest.TestCase):
             with self.assertRaises(FlightSearchError):
                 search_params({**self.state, **bad})
 
+    def test_tokyo_builder_uses_one_search_for_both_airports(self):
+        self.state = router_agent({"user_query": (
+            "Plan a 7-day trip from Dhaka to Tokyo for 2 adults. "
+            "Find one-way flights departing on 2030-01-02. Suggest hotels and a day-by-day itinerary."
+        )})
+        rows = [dict(self.outbound, flights=[
+            segment("DAC", airport, "2030-01-02 09:00", "2030-01-02 18:00")
+        ]) for airport in ("HND", "NRT", "KIX")]
+        result = self.response(*rows)
+        result["search_parameters"]["arrival_id"] = "NRT, HND"
+        options = self.collect(result)
+        self.search.assert_awaited_once()
+        params = self.search.await_args.args[0]
+        self.assertEqual((params["departure_id"], params["arrival_id"]), ("DAC", "HND,NRT"))
+        self.assertEqual((params["type"], params["adults"], params["outbound_date"]), (2, 2, "2030-01-02"))
+        self.assertEqual([o["legs"][0]["segments"][0]["to"] for o in options], ["HND", "NRT"])
+        self.assertEqual(self.state["destination"], "Tokyo")
+        result["search_parameters"]["arrival_id"] = "HND,KIX"
+        with self.assertRaises(FlightSearchError):
+            self.collect(result)
+
+    def test_metro_departures_and_arrivals(self):
+        self.state.update(origin="lon", destination="Paris")
+        params = search_params(self.state)
+        self.assertEqual(set(params["departure_id"].split(",")), {"LCY", "LGW", "LHR", "LTN", "SEN", "STN"})
+        self.assertEqual(params["arrival_id"], "CDG,ORY")
+        for name in ("New York City", "New York", "NYC"):
+            self.assertEqual(set(resolve(name).split(",")), {"EWR", "JFK", "LGA"})
+        self.assertEqual(resolve(" tyo "), "HND,NRT")
+        self.assertEqual(resolve("Goa"), "GOI,GOX")
+        self.assertEqual(resolve("GOA"), "GOA")
+        self.assertEqual(resolve("Bangkok"), "BKK,DMK")
+        for code in ("BKK", "DXB", "JFK", "HND", "NRT", "DEL"):
+            self.assertEqual(resolve(code.lower()), code)
+        with self.assertRaises(FlightSearchError):
+            search_params(dict(self.state, origin="Tokyo", destination="TYO"))
+
+    def test_all_metro_names_resolve_to_real_airports(self):
+        codes, metros = airports()
+        for code, metro in metros.items():
+            with self.subTest(code=code):
+                members = resolve(metro["name"]).split(",")
+                self.assertEqual(len(members), len(set(members)))
+                self.assertTrue(set(metro["airports"]) <= set(members) <= set(codes))
+                if code not in codes:
+                    self.assertEqual(resolve(code), resolve(metro["name"]))
+
     def test_bali_builder_request(self):
         query = ("Plan a 4-day trip from Singapore to Bali for 2 adults. "
                  "Find one-way flights departing on 2030-01-02. "
@@ -147,6 +195,57 @@ class Flights(unittest.TestCase):
         wrong["search_parameters"]["type"] = 1
         with self.assertRaises(FlightSearchError):
             self.collect(wrong)
+
+    def diagnostic_run(self, payload):
+        search = AsyncMock(return_value=payload)
+
+        @asynccontextmanager
+        async def session():
+            async def request(params):
+                return decode_result(await search(params))
+            yield request
+
+        with patch("src.agents.flight_agent.settings.SERPAPI_API_KEY", "SECRET"), \
+                patch("src.utils.google_flights.flight_search", session), \
+                self.assertLogs("travel.flights", level="INFO") as logs:
+            result = flight_agent(self.state)
+        output = "\n".join(logs.output)
+        self.assertNotIn("SECRET", output)
+        self.assertNotIn("secret-out", output)
+        self.assertNotIn("SECRET", result["flight_results"])
+        return result, output, search
+
+    def test_diagnostics_separate_input_and_provider_errors(self):
+        raw = SimpleNamespace(isError=True, structuredContent={"error": "Invalid arrival_id SECRET"})
+        result, output, search = self.diagnostic_run(raw)
+        search.assert_awaited_once()
+        self.assertIn("route=DEL->BOM date=2030-01-02 adults=2 class=1 type=2", output)
+        self.assertIn("reason=provider_arrival_id", output)
+        self.assertIn("Check the route and dates", result["flight_results"])
+        self.state["pricing"]["approximate_date"] = True
+        _, output, search = self.diagnostic_run(raw)
+        search.assert_not_awaited()
+        self.assertIn("reason=input_approximate_date", output)
+
+    def test_diagnostics_report_empty_filtered_and_verified_fares(self):
+        data = self.response()
+        raw = SimpleNamespace(isError=False, structuredContent=data)
+        _, output, _ = self.diagnostic_run(raw)
+        self.assertIn("rows=0", output)
+        data["other_flights"] = [self.inbound, dict(self.outbound, price=None), {}]
+        _, output, _ = self.diagnostic_run(raw)
+        self.assertIn("status=empty", output)
+        for reason in ("route", "price", "malformed"):
+            self.assertIn(f"rejected={reason} count=1", output)
+        data["other_flights"].extend([self.outbound, self.outbound])
+        result, output, search = self.diagnostic_run(raw)
+        search.assert_awaited_once()
+        self.assertEqual(len(result["flight_options"]), 1)
+        self.assertIn("rejected=duplicate count=1", output)
+        self.assertIn("status=completed reason=ok options=1", output)
+        data["search_parameters"]["departure_id"] = "SECRET"
+        _, output, _ = self.diagnostic_run(raw)
+        self.assertIn("reason=mismatch_departure_id", output)
 
     def test_errors_are_safe(self):
         for message in ["invalid api key", "quota reached"]:

@@ -17,11 +17,12 @@ const path = require("path");
 const PROJECT_ROOT = path.resolve(__dirname, "..", "..");
 
 function watchDiagnostics(proc) {
-  // Only forward timings, quota counters and HTTP codes. Never forward provider messages.
+  // Only forward formatted diagnostics. Never forward provider messages or tokens.
+  const flight = /^\[flight\] (?:route=[A-Z]{3}(?:,[A-Z]{3})*->[A-Z]{3}(?:,[A-Z]{3})* date=\d{4}-\d{2}-\d{2} adults=[1-9] class=[1-4] type=2|rows=\d+|rejected=[a-z_]+ count=\d+|status=(?:failed|completed|empty) reason=\w{1,64} options=\d+ elapsed=\d+\.\d+s)$/;
   const quota = /^\[itinerary\] groq tokens=(?:\d+|-) requests=(?:\d+|-) wait=\d+\.\d+s$/;
   const timing = /^(?:\[itinerary\] day=\d+\/\d+ attempt=[12]|\[summary\]) (?:http_status=[45]\d\d|status=started|status=(?:completed|timeout|failed|fallback) elapsed=\d+\.\d+s(?: error=\w+)?)$/;
   createInterface({ input: proc.stderr }).on("line", line => {
-    if (timing.test(line) || quota.test(line)) console.info("[worker %d] %s", proc.pid, line);
+    if (timing.test(line) || quota.test(line) || flight.test(line)) console.info("[worker %d] %s", proc.pid, line);
   });
 }
 

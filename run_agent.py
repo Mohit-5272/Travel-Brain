@@ -123,7 +123,7 @@ def run_turn(message, thread_id, *, resume, expected, streaming):
 
 
 def main():
-    for name in ("src.agents.itinerary_agent", "src.agents.final_agent", "src.clients.groq_limits"):
+    for name in ("src.agents.itinerary_agent", "src.agents.final_agent", "src.clients.groq_limits", "travel.flights"):
         agent_log = logging.getLogger(name)
         agent_log.setLevel(logging.INFO)
         agent_log.addHandler(logging.StreamHandler(sys.stderr))
