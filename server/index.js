@@ -9,7 +9,9 @@ const path = require("path");
 const express = require("express");
 
 // Load .env from the project root (one level up from /server)
-require("dotenv").config({ path: path.resolve(__dirname, "..", ".env") });
+if (require.main === module) {
+  require("dotenv").config({ path: path.resolve(__dirname, "..", ".env") });
+}
 
 const { createSessionMiddleware } = require("./middleware/session");
 const { createCorsMiddleware } = require("./middleware/cors");
@@ -20,11 +22,12 @@ const tripsRoutes = require("./routes/trips");
 const { ensureTripsTable } = require("./db/trips");
 
 const app = express();
+if (process.env.TRUST_PROXY_HOPS) app.set("trust proxy", Number(process.env.TRUST_PROXY_HOPS));
 
 // ─── Middleware ───────────────────────────────────────────────
 app.use(createCorsMiddleware());
 app.use(express.json());
-app.use(createSessionMiddleware());
+app.use(["/api", "/health"], createSessionMiddleware());
 
 // ─── API Routes ──────────────────────────────────────────────
 app.use("/api/travel", travelRoutes);
@@ -61,7 +64,7 @@ app.get("/{*path}", (_req, res) => {
 const HOST = process.env.HOST || "127.0.0.1";
 const PORT = parseInt(process.env.NODE_PORT || process.env.PORT || "5000", 10);
 
-app.listen(PORT, HOST, () => {
+if (require.main === module) ensureTripsTable().then(() => app.listen(PORT, HOST, () => {
   console.log(`
 ╔══════════════════════════════════════════════╗
 ║         TravelBrain AI — Express.js          ║
@@ -71,10 +74,9 @@ app.listen(PORT, HOST, () => {
 ╚══════════════════════════════════════════════╝
   `);
 
-  // Create the trips table on startup (non-blocking, non-fatal)
-  ensureTripsTable().catch((err) =>
-    console.warn("[startup] Trip history table unavailable:", err.message)
-  );
+})).catch(err => {
+  console.error("Check database access. For legacy trips see server/db/README.md before starting.", err.code);
+  process.exitCode = 1;
 });
 
 module.exports = app;

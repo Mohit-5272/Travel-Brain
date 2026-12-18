@@ -32,8 +32,12 @@ PROJECT_DIR = SRC_DIR.parent
 # =========================
 
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
+GEMINI_ITINERARY_API_KEY = os.getenv("GEMINI_ITINERARY_API_KEY", "").strip()
+GEMINI_ITINERARY_MODEL = os.getenv("GEMINI_ITINERARY_MODEL", "").strip() or "gemini-3.8-flash"
+GROQ_ITINERARY_API_KEY = os.getenv("GROQ_ITINERARY_API_KEY", "").strip()
 DATABASE_URL = os.getenv("DATABASE_URL")
 TAVILY_API_KEY = os.getenv("TAVILY_API_KEY")
+SERPAPI_API_KEY = os.getenv("SERPAPI_API_KEY", "").strip()
 AVIATIONSTACK_API_KEY = os.getenv("AVIATIONSTACK_API_KEY")
 OPENWEATHER_API_KEY = os.getenv("OPENWEATHER_API_KEY")
 
@@ -46,6 +50,7 @@ OPENWEATHER_API_KEY = os.getenv("OPENWEATHER_API_KEY")
 #   GET https://api.groq.com/openai/v1/models
 # if this ever starts returning model_not_found again.
 GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
+GROQ_ITINERARY_MODEL = os.getenv("GROQ_ITINERARY_MODEL", "").strip() or GROQ_MODEL
 
 
 # =========================
@@ -65,9 +70,9 @@ AIRLINE_DATA_CHAR_LIMIT = int(os.getenv("AIRLINE_DATA_CHAR_LIMIT", "3000"))
 # make every request pay a failed connection.
 REDIS_URL = os.getenv("REDIS_URL") or None
 
-# Explicit off switch. Caching also requires REDIS_URL to be set at all.
+# Redis requires explicit opt-in even if a host supplies REDIS_URL.
 CACHE_ENABLED = (
-    os.getenv("CACHE_ENABLED", "true").lower() not in ("false", "0", "no")
+    os.getenv("CACHE_ENABLED", "false").strip().lower() in ("true", "1", "yes")
     and REDIS_URL is not None
 )
 

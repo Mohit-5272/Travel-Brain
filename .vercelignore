@@ -1,11 +1,21 @@
-# Vercel only builds the static frontend (scripts/build-frontend.sh -> dist/).
-# Everything the backend needs lives on Render.
+# Vercel builds client/dist from the repository root.
+# Anchor backend exclusions so client/src is included.
+.env
+.env.*
+**/.env
+**/.env.*
+.neon
+/server/
+/tests/
+/src/
+/run_agent.py
+/check_config.py
+/client/dist/
+**/node_modules/
 .venv/
 __pycache__/
 *.py[cod]
 .git/
-src/
-app.py
 Dockerfile
 docker-compose.yml
 .dockerignore

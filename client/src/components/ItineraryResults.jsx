@@ -1,3 +1,4 @@
+import { tryParseJSON } from '../utils/json.js';
 import { useState, useEffect, useMemo } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -203,16 +204,7 @@ export function ItineraryResults({ data }) {
   const [isMobile, setIsMobile] = useState(false);
   
   // Parse JSON with fallback to markdown
-  const itineraryData = useMemo(() => {
-    if (typeof data === 'string') {
-      try {
-        return JSON.parse(data);
-      } catch {
-        return null;
-      }
-    }
-    return data;
-  }, [data]);
+  const itineraryData = useMemo(() => tryParseJSON(data), [data]);
   
   // Detect viewport width (768px breakpoint)
   useEffect(() => {

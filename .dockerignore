@@ -6,6 +6,10 @@ env/
 # Node modules - rebuilt inside the image
 node_modules/
 client/node_modules/
+client/dist/
+server/test/
+tests/
+.neon
 server/node_modules/
 
 # Python bytecode

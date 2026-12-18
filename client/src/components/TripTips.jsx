@@ -1,25 +1,7 @@
+import { tryParseJSON } from '../utils/json.js';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-
-/**
- * Normalizes markdown content by fixing common table formatting issues
- * @param {string} markdown - Raw markdown content
- * @returns {string} - Normalized markdown
- */
-function normalizeMarkdown(markdown) {
-  if (typeof markdown !== 'string') return '';
-  
-  // Fix collapsed table rows (restore newlines)
-  let normalized = markdown.replace(/\|\s*\|/g, '|\n|');
-  
-  // Ensure table header separator is on its own line
-  normalized = normalized.replace(/\|([^\n]+)\|\s*\|[-:\s|]+\|/g, '|$1|\n|---|---|');
-  
-  // Remove extra whitespace
-  normalized = normalized.replace(/\n{3,}/g, '\n\n');
-  
-  return normalized.trim();
-}
+import { normalizeMarkdown } from '../utils/markdown.js';
 
 /**
  * CalloutBox sub-component for displaying tips with icon and content
@@ -56,26 +38,8 @@ function CalloutBox({ icon, title, content }) {
  * @property {string} transport - Transport tips content
  */
 export function TripTips({ data }) {
-  // Parse JSON data or return null for fallback
-  let tipsData = null;
-  
-  if (typeof data === 'string') {
-    try {
-      tipsData = JSON.parse(data);
-    } catch {
-      // Fallback to markdown rendering if JSON parsing fails
-      return (
-        <div className="md">
-          <Markdown remarkPlugins={[remarkGfm]}>
-            {normalizeMarkdown(data)}
-          </Markdown>
-        </div>
-      );
-    }
-  } else if (data && typeof data === 'object') {
-    tipsData = data;
-  }
-  
+  const tipsData = tryParseJSON(data);
+
   // Fallback if data structure is invalid
   if (!tipsData || (!tipsData.packing && !tipsData.insurance && !tipsData.transport)) {
     return (

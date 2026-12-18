@@ -20,6 +20,7 @@ from src.config.settings import (
     AVIATIONSTACK_API_KEY,
     OPENWEATHER_API_KEY,
     TAVILY_API_KEY,
+    SERPAPI_API_KEY,
 )
 
 # This package holds the weather server we ship ourselves.
@@ -46,6 +47,11 @@ def _child_env(**overrides: str) -> dict:
 # =========================
 
 REMOTE_SERVERS = {
+    "serpapi": {
+        "transport": "streamable_http",
+        "url": "https://mcp.serpapi.com/mcp",
+        "headers": {"Authorization": f"Bearer {SERPAPI_API_KEY}"},
+    },
     "tavily": {
         "transport": "streamable_http",
         "url": (

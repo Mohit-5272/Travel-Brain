@@ -61,7 +61,7 @@ function StatusIndicator({ status }) {
   );
 }
 
-function AgentRow({ agent }) {
+function AgentRow({ agent, onRetry }) {
   const icon = ICONS[agent.id] || "🤖";
   const isDone     = agent.status === "done";
   const isRetained = agent.status === "retained";
@@ -91,6 +91,9 @@ function AgentRow({ agent }) {
 
       {/* Right: status badge */}
       <StatusIndicator status={agent.status} />
+      {isFailed && onRetry && (
+        <button type="button" className="btn btn-soft btn-sm" onClick={() => onRetry(agent.id)}>Retry</button>
+      )}
     </div>
   );
 }

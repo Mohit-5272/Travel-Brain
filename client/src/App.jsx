@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from "react";
+import axios from "axios";
 import { useTravel } from "./hooks/useTravel";
 import { useTheme } from "./hooks/useTheme";
 import { ThemeToggle } from "./components/ThemeToggle.jsx";
@@ -16,34 +17,69 @@ import { TripSidebar } from "./components/TripSidebar.jsx";
 export default function App() {
   const { theme, toggle: toggleTheme } = useTheme();
   // `agents` updates live via SSE as each LangGraph node completes
-  const { loading, plan, agents, reset: resetTrip, tripSavedCount } = useTravel();
+  const { loading, plan, agents, reset: resetTrip, tripSavedCount, threadId,
+    restoreTrip, saveState, checkSave } = useTravel();
 
   // Keys are configured server-side via .env — always ready
   const isReady = true;
   const [messages, setMessages] = useState([]); // { type: "user"|"result"|"error"|"loading", data, query?, kind? }
-  // Fallback refresh counter — bumped 800ms after plan() resolves as insurance
-  // in case the trip_saved SSE event was missed (e.g. proxy cut the connection).
-  const [tripFallbackKey, setTripFallbackKey] = useState(0);
+  const selection = useRef(null);
+  const [selecting, setSelecting] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [sessionReady, setSessionReady] = useState(false);
+  const busy = loading || deleting || saveState === "saving" || saveState === "checking";
+  const locked = !sessionReady || busy || selecting || ["unconfirmed", "failed", "invalid"].includes(saveState);
 
-  const conversationRef = useRef(null);
+  useEffect(() => () => selection.current?.abort(), []);
+
+  async function handleSelect(trip) {
+    if (busy) return;
+    selection.current?.abort();
+    const request = new AbortController();
+    selection.current = request;
+    setSelecting(true);
+    setNotice("");
+    try {
+      const { data } = await axios.get(`/api/trips/${trip.id}`, {
+        signal: request.signal, withCredentials: true, timeout: 10000,
+      });
+      if (request.signal.aborted) return;
+      if (data.id !== trip.id || data.thread_id !== trip.thread_id) {
+        throw new Error("Trip does not match selection");
+      }
+      restoreTrip(data);
+      setMessages([
+        { type: "user", data: data.query },
+        { type: "result", data: data.full_result, query: data.query },
+      ]);
+    } catch {
+      if (!request.signal.aborted) setNotice("Could not open this trip. Select it again to retry.");
+    } finally {
+      if (selection.current === request) {
+        selection.current = null;
+        setSelecting(false);
+      }
+    }
+  }
+
+  const latestQuestion = useRef(null);
 
   const hasMessages = messages.length > 0;
 
-  // ─── Scroll to bottom ───────────────────────
+  // Anchor the latest question and the beginning of its answer, even when
+  // the loading panel is replaced with a much taller result.
   useEffect(() => {
-    if (conversationRef.current) {
-      requestAnimationFrame(() => {
-        conversationRef.current.scrollTo({
-          top: conversationRef.current.scrollHeight,
-          behavior: "smooth",
-        });
-      });
-    }
+    const frame = requestAnimationFrame(() => {
+      latestQuestion.current?.scrollIntoView?.({ block: "start", behavior: "smooth" });
+    });
+    return () => cancelAnimationFrame(frame);
   }, [messages]);
 
   // ─── Send message ───────────────────────────
   async function handleSend(text) {
-    if (loading) return;
+    if (locked || selection.current) return;
+    setNotice("");
 
     // Add user message + loading indicator
     setMessages((prev) => [
@@ -61,10 +97,6 @@ export default function App() {
         return [...filtered, { type: "result", data: result, query: text }];
       });
 
-      // Fallback: bump sidebar refresh 800ms after result arrives.
-      // Primary refresh comes from trip_saved SSE event (tripSavedCount).
-      // This covers the case where the SSE event is missed (proxy / network cut).
-      setTimeout(() => setTripFallbackKey((k) => k + 1), 800);
     } catch (err) {
       // Replace loading with error
       setMessages((prev) => {
@@ -77,6 +109,10 @@ export default function App() {
   // ─── New trip ───────────────────────────────
   function handleNewTrip() {
     if (loading) return;
+    selection.current?.abort();
+    selection.current = null;
+    setSelecting(false);
+    setNotice("");
     resetTrip();
     setMessages([]);
   }
@@ -105,12 +141,12 @@ export default function App() {
       </div>
 
       <div className="layout">
-        <TripSidebar refreshTrigger={tripSavedCount + tripFallbackKey} onSelectTrip={(trip) => {
-          setMessages([
-            { type: "user",   data: trip.query },
-            { type: "result", data: trip.full_result, query: trip.query },
-          ]);
-        }} />
+        <TripSidebar refreshTrigger={tripSavedCount} onSelectTrip={handleSelect}
+          onReady={setSessionReady}
+          disabled={busy} selecting={selecting} onDeleting={setDeleting}
+          onDeleted={trip => { if (trip.thread_id === threadId) handleNewTrip(); }}
+          onDeleteError={() => setNotice("Could not delete this trip. Please try again.")}
+        />
         <main className="main">
           {/* topbar */}
           <header className="topbar">
@@ -127,7 +163,7 @@ export default function App() {
             </a>
 
             <div className="topbar-actions">
-              <button className="btn btn-soft btn-sm" type="button" onClick={handleNewTrip}>
+              <button className="btn btn-soft btn-sm" type="button" disabled={loading || deleting} onClick={handleNewTrip}>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
                   <path d="M12 5v14M5 12h14" />
                 </svg>
@@ -139,7 +175,7 @@ export default function App() {
           </header>
 
           {/* conversation area */}
-          <div className="conversation" ref={conversationRef}>
+          <div className="conversation">
             {/* Hero — shown when no messages */}
             {!hasMessages && (
               <Hero onSend={handleSend} />
@@ -148,12 +184,13 @@ export default function App() {
             {/* Messages */}
             <div className="messages">
               {messages.map((msg, i) => (
-                <div key={i} className={`msg${msg.type === "user" ? " msg-user" : ""}`}>
+                <div key={i} ref={msg.type === "user" && i === messages.length - 2 ? latestQuestion : null}
+                     className={`msg${msg.type === "user" ? " msg-user" : ""}`}>
                   {msg.type === "user" && (
                     <div className="bubble-user">{msg.data}</div>
                   )}
                   {msg.type === "result" && (
-                    <ResultCard result={msg.data} query={msg.query} />
+                    <ResultCard key={msg.data.save_id || msg.data.thread_id} result={msg.data} query={msg.query} />
                   )}
                   {msg.type === "error" && (
                     <ErrorCard
@@ -164,7 +201,7 @@ export default function App() {
                   {msg.type === "loading" && (
                     <>
                       {/* agents is live from the SSE stream — updates per node */}
-                      <AgentPanel agents={agents} onRetry={() => {}} />
+                      <AgentPanel agents={agents} />
                       <ProgressCard agents={agents} />
                     </>
                   )}
@@ -174,10 +211,25 @@ export default function App() {
           </div>
 
           {/* composer */}
-          <div className={loading ? "is-locked" : ""}>
+          <div className={locked ? "is-locked" : ""}>
+            <div className="trip-feedback">
+              {!sessionReady && <p role="status">Connecting to your trip history…</p>}
+              {saveState === "failed" && <p role="alert">This result was not saved. Start a new trip to continue.</p>}
+              {saveState === "invalid" && <p role="alert">This conversation is unavailable. Start a new trip.</p>}
+              {notice && <p role="alert">{notice}</p>}
+              {selecting && <p role="status">Opening trip…</p>}
+              {saveState === "saving" && <p role="status">Saving trip…</p>}
+              {saveState === "checking" && <p role="status">Checking saved trip…</p>}
+              {saveState === "unconfirmed" && (
+                <div role="alert">
+                  Could not confirm this update was saved. Check again or start a new trip.
+                  <button className="btn btn-soft btn-sm" disabled={selecting || deleting} onClick={checkSave}>Check again</button>
+                </div>
+              )}
+            </div>
             <ChatInput
               onSend={handleSend}
-              disabled={loading}
+              disabled={locked}
             />
           </div>
         </main>

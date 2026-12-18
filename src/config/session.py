@@ -62,8 +62,9 @@ def use_credentials(credentials: Credentials | None):
 # Resolution
 # =========================
 
-def resolve_groq_api_key() -> str | None:
-    return get_credentials().groq_api_key or settings.GROQ_API_KEY
+def resolve_groq_api_key(agent: str | None = None) -> str | None:
+    dedicated = settings.GROQ_ITINERARY_API_KEY if agent == "itinerary" else None
+    return get_credentials().groq_api_key or dedicated or settings.GROQ_API_KEY
 
 
 def resolve_database_url() -> str | None:

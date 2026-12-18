@@ -10,10 +10,21 @@
  */
 
 const { spawn } = require("child_process");
+const { createInterface } = require("node:readline");
 const path = require("path");
 
 // Project root is two levels above /server/services/
 const PROJECT_ROOT = path.resolve(__dirname, "..", "..");
+
+function watchDiagnostics(proc) {
+  // Only forward formatted diagnostics. Never forward provider messages or tokens.
+  const flight = /^\[flight\] (?:route=[A-Z]{3}(?:,[A-Z]{3})*->[A-Z]{3}(?:,[A-Z]{3})* date=\d{4}-\d{2}-\d{2} adults=[1-9] class=[1-4] type=2|rows=\d+|rejected=[a-z_]+ count=\d+|status=(?:failed|completed|empty) reason=\w{1,64} options=\d+ elapsed=\d+\.\d+s)$/;
+  const quota = /^\[itinerary\] groq tokens=(?:\d+|-) requests=(?:\d+|-) wait=\d+\.\d+s$/;
+  const timing = /^(?:\[itinerary\] day=\d+\/\d+ attempt=[12]|\[summary\]) (?:http_status=[45]\d\d|status=started|status=(?:completed|timeout|failed|fallback) elapsed=\d+\.\d+s(?: error=\w+)?)$/;
+  createInterface({ input: proc.stderr }).on("line", line => {
+    if (timing.test(line) || quota.test(line) || flight.test(line)) console.info("[worker %d] %s", proc.pid, line);
+  });
+}
 
 /**
  * Normalize a Windows path for use as a CLI argument to uv/python.
@@ -44,7 +55,7 @@ function runPython(scriptName, inputData, timeoutMs = 5 * 60 * 1000) {
     });
 
     let stdout = "";
-    let stderr = "";
+
     let finished = false;
 
     const timer = setTimeout(() => {
@@ -59,9 +70,7 @@ function runPython(scriptName, inputData, timeoutMs = 5 * 60 * 1000) {
       stdout += chunk.toString();
     });
 
-    proc.stderr.on("data", (chunk) => {
-      stderr += chunk.toString();
-    });
+    watchDiagnostics(proc);
 
     proc.on("error", (err) => {
       if (!finished) {
@@ -79,7 +88,7 @@ function runPython(scriptName, inputData, timeoutMs = 5 * 60 * 1000) {
       if (code !== 0 && !stdout.trim()) {
         return reject(
           new Error(
-            stderr.trim() || `Python script ${scriptName} exited with code ${code}`
+            `Python script ${scriptName} exited with code ${code}`
           )
         );
       }
@@ -102,7 +111,7 @@ function runPython(scriptName, inputData, timeoutMs = 5 * 60 * 1000) {
       } catch (parseErr) {
         reject(
           new Error(
-            `Invalid JSON from ${scriptName}: ${stdout.substring(0, 500)}`
+            `Invalid JSON from ${scriptName}`
           )
         );
       }
@@ -171,15 +180,12 @@ function streamPython(
         onLine(parsed);
       } catch {
         // Non-JSON line from Python (e.g. debug prints) — ignore silently
-        console.warn("[pythonRunner] Non-JSON stdout line:", trimmed.slice(0, 200));
+        console.warn("[pythonRunner] Invalid response line");
       }
     }
   });
 
-  proc.stderr.on("data", (chunk) => {
-    // Log Python tracebacks / warnings to Node's stderr for debugging
-    process.stderr.write(`[python:${scriptName}] ${chunk.toString()}`);
-  });
+  watchDiagnostics(proc);
 
   proc.on("error", (err) => {
     if (!finished) {
@@ -227,13 +233,13 @@ function streamPython(
 /**
  * Run the travel agent (blocking — returns when fully done).
  */
-async function runTravelAgent({ message, threadId, groqApiKey, databaseUrl }) {
+async function runTravelAgent({ message, threadId, groqApiKey, databaseUrl, resume, checkpointId }) {
   return runPython("run_agent.py", {
     message,
     thread_id: threadId || null,
     groq_api_key: groqApiKey || null,
     database_url: databaseUrl || null,
-    stream: false,
+    stream: false, resume, checkpoint_id: checkpointId,
   });
 }
 
@@ -250,7 +256,7 @@ async function runTravelAgent({ message, threadId, groqApiKey, databaseUrl }) {
  * @param {Function} params.onClose  - called when Python process exits cleanly
  * @returns {{ kill: Function }}
  */
-function streamTravelAgent({ message, threadId, groqApiKey, databaseUrl, onLine, onError, onClose }) {
+function streamTravelAgent({ message, threadId, groqApiKey, databaseUrl, resume, checkpointId, onLine, onError, onClose }) {
   return streamPython(
     "run_agent.py",
     {
@@ -258,7 +264,7 @@ function streamTravelAgent({ message, threadId, groqApiKey, databaseUrl, onLine,
       thread_id: threadId || null,
       groq_api_key: groqApiKey || null,
       database_url: databaseUrl || null,
-      stream: true,
+      stream: true, resume, checkpoint_id: checkpointId,
     },
     { onLine, onError, onClose }
   );

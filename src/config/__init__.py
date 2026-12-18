@@ -17,6 +17,7 @@ from src.config.settings import (
     REDIS_URL,
     SRC_DIR,
     TAVILY_API_KEY,
+    SERPAPI_API_KEY,
     get_database_url,
     get_groq_api_key,
 )
@@ -40,6 +41,7 @@ __all__ = [
     "REDIS_URL",
     "SRC_DIR",
     "TAVILY_API_KEY",
+    "SERPAPI_API_KEY",
     "get_database_url",
     "get_groq_api_key",
 ]

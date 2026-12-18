@@ -2,37 +2,43 @@
 import { useState, useEffect } from "react";
 import axios from "axios";
 
-export function TripSidebar({ onSelectTrip, refreshTrigger = 0 }) {
+export function TripSidebar({ onSelectTrip, refreshTrigger = 0, disabled, selecting,
+  onDeleting, onDeleted, onDeleteError, onReady }) {
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
   const [trips, setTrips]         = useState([]);
   const [loading, setLoading]     = useState(true);
   const [collapsed, setCollapsed] = useState(false);
 
   // Reload the trip list whenever refreshTrigger changes (also runs on mount)
   useEffect(() => {
+    const request = new AbortController();
     setLoading(true);
     axios
-      .get("/api/trips")
-      .then((res) => setTrips(res.data.trips || []))
-      .catch(() => setTrips([]))
-      .finally(() => setLoading(false));
-  }, [refreshTrigger]);
+      .get("/api/trips", { signal: request.signal, withCredentials: true, timeout: 10000 })
+      .then((res) => {
+        if (request.signal.aborted) return;
+        setTrips(res.data.trips);
+        setFailed(false);
+        onReady(true);
+      })
+      .catch(() => { if (!request.signal.aborted) setFailed(true); })
+      .finally(() => { if (!request.signal.aborted) setLoading(false); });
+    return () => request.abort();
+  }, [refreshTrigger, retry, onReady]);
 
-  async function handleDelete(e, tripId) {
+  async function handleDelete(e, trip) {
     e.stopPropagation();
+    if (disabled || selecting || loading) return;
+    onDeleting(true);
     try {
-      await axios.delete(`/api/trips/${tripId}`);
-      setTrips((prev) => prev.filter((t) => t.id !== tripId));
-    } catch (err) {
-      console.error("Failed to delete trip:", err.message);
-    }
-  }
-
-  async function handleSelect(trip) {
-    try {
-      const res = await axios.get(`/api/trips/${trip.id}`);
-      onSelectTrip(res.data);
-    } catch (err) {
-      console.error("Failed to load trip:", err.message);
+      await axios.delete(`/api/trips/${trip.id}`, { withCredentials: true, timeout: 10000 });
+      setTrips((prev) => prev.filter((t) => t.id !== trip.id));
+      onDeleted(trip);
+    } catch {
+      onDeleteError();
+    } finally {
+      onDeleting(false);
     }
   }
 
@@ -92,7 +98,8 @@ export function TripSidebar({ onSelectTrip, refreshTrigger = 0 }) {
       </div>
 
       {loading && <p className="sidebar-empty">Loading…</p>}
-      {!loading && trips.length === 0 && (
+      {!loading && failed && <button className="btn btn-soft" onClick={() => setRetry(n => n + 1)}>Retry trip history</button>}
+      {!loading && !failed && trips.length === 0 && (
         <p className="sidebar-empty">No saved trips yet.</p>
       )}
 
@@ -101,7 +108,8 @@ export function TripSidebar({ onSelectTrip, refreshTrigger = 0 }) {
           <li
             key={trip.id}
             className="sidebar-item"
-            onClick={() => handleSelect(trip)}
+            aria-disabled={disabled}
+            onClick={() => !disabled && onSelectTrip(trip)}
           >
             <div className="sidebar-item-icon">✈️</div>
             <div className="sidebar-item-body">
@@ -112,7 +120,8 @@ export function TripSidebar({ onSelectTrip, refreshTrigger = 0 }) {
               className="icon-btn sm sidebar-delete"
               title="Delete trip"
               aria-label="Delete trip"
-              onClick={(e) => handleDelete(e, trip.id)}
+              disabled={disabled || selecting || loading}
+              onClick={(e) => handleDelete(e, trip)}
             >
               {/* trash icon */}
               <svg

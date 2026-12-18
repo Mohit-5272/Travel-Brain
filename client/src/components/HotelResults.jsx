@@ -19,8 +19,6 @@
  * handles the MdBlock fallback via ResultSection).
  */
 
-import Markdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 
 /** Render N filled + empty stars for a 0-5 rating */
 function StarRating({ rating }) {
@@ -36,7 +34,7 @@ function StarRating({ rating }) {
 }
 
 /** Single hotel card */
-function HotelCard({ hotel }) {
+function HotelCard({ hotel, number }) {
   const {
     name,
     city,
@@ -48,6 +46,11 @@ function HotelCard({ hotel }) {
 
   return (
     <div className="hotel-card">
+      <small className="hotel-card-city">
+        Option {number} · {hotel.provider === "Google Hotels"
+          ? "Google Hotels · " + hotel.check_in + " to " + hotel.check_out
+          : "Estimated rates"}
+      </small>
       {/* Header row: name + price badge */}
       <div className="hotel-card-head">
         <div className="hotel-card-name-wrap">
@@ -57,7 +60,7 @@ function HotelCard({ hotel }) {
         {price_per_night_usd != null && (
           <div className="hotel-card-price">
             <span className="hotel-price-amount">
-              ${price_per_night_usd.toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
+              ${price_per_night_usd.toLocaleString("en-US", { maximumFractionDigits: 2 })}
             </span>
             <span className="hotel-price-label">/ night</span>
           </div>
@@ -134,7 +137,7 @@ export function HotelResults({ data }) {
   return (
     <div className="hotel-results">
       {hotels.map((hotel, i) => (
-        <HotelCard key={i} hotel={hotel} />
+        <HotelCard key={hotel.property_id || i} hotel={hotel} number={i + 1} />
       ))}
     </div>
   );
