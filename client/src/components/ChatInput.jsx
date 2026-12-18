@@ -62,7 +62,7 @@ export function ChatInput({ onSend, disabled }) {
         <textarea
           ref={textareaRef}
           rows="1"
-          placeholder="Plan a 7 day trip to Tokyo from Dhaka in April, mid-range budget…"
+          placeholder="Where are you flying from and to? Include your flight date and number of adults."
           aria-label="Describe your trip"
           value={value}
           disabled={disabled}

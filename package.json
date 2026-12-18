@@ -1,9 +1,12 @@
 {
   "scripts": {
-    "dev": "npm --prefix client run dev"
+    "dev": "concurrently --kill-others --names server,client \"npm --prefix server run dev\" \"npm --prefix client run dev\""
   },
   "dependencies": {
     "@neon/config": "^1.9.1",
     "@neon/env": "^1.6.1"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.5"
   }
 }

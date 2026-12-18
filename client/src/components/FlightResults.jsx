@@ -54,6 +54,11 @@ export function FlightResults({ data }) {
   return (
     <div className="flight-results">
       <h3>{flightData.source ? "Selected flight" : "Flight Options"}</h3>
+      {flightData.provider && <>
+        <p>Option {flightData.id} · {flightData.cabin} · {flightData.provider}</p>
+        <p>Fare snapshot · {flightData.retrieved_at} · Airport times are local.
+          {" "}Ask “Refresh flights” to check current fares before booking.</p>
+      </>}
       {flightData.guidance && <Markdown remarkPlugins={[remarkGfm]}>{flightData.guidance}</Markdown>}
       {flightData.source && <p>
         {flightData.source === "estimate" ? "Model estimate · No live quote" :
@@ -74,12 +79,17 @@ export function FlightResults({ data }) {
       </div>
       {flightData.options?.length > 0 && <details>
         <summary>Compare original fares</summary>
-        {flightData.options.map(fare => <p key={fare.id}>
+        {flightData.options.map(fare => <div key={fare.id}><p>
           Option {fare.id}{fare.id === flightData.id && " (selected)"} · {fare.cabin} · {fare.currency} {fare.amount}
           {fare.high !== fare.amount && " to " + fare.high}
           {fare.basis === "party" ? " for the group" : " per person"}
           {" · "}{fare.coverage === "return" ? "Round trip" : "One way"}
-        </p>)}
+        </p>
+          {fare.provider && fare.id !== flightData.id && <>
+            <small>Retrieved {fare.retrieved_at}</small>
+            {fare.legs.map((leg, i) => <FlightCard key={i} leg={leg} />)}
+          </>}
+        </div>)}
         <p>To change the selection, ask “Use flight option 2” with the option number you prefer.</p>
       </details>}
     </div>
@@ -124,6 +134,16 @@ function FlightCard({ leg }) {
         )}
       </div>
 
+      {leg.segments?.length > 0 && <div className="flight-segments">
+        <strong>{leg.segments.length === 1 ? "Nonstop" : `${leg.segments.length - 1} stop(s)`}</strong>
+        {leg.segments.map((segment, i) => <p key={i}>
+          {segment.airline} {segment.number}
+          {segment.operator && ` · Operated by ${segment.operator}`}
+          {segment.minutes && ` · ${segment.minutes} min`}
+          <br />
+          {segment.from} {segment.departure} → {segment.to} {segment.arrival}
+        </p>)}
+      </div>}
       {leg.price_per_person != null && <div className="flight-price">
         ${leg.price_per_person} <small>per person</small>
       </div>}

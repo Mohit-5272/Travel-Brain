@@ -38,8 +38,8 @@ The system features a **Router Agent** that intelligently dispatches work to the
 | # | Agent | Runs | Responsibility |
 |---|-------|------|----------------|
 | 0 | 🧭 **Router Agent** | Always (first) | Extracts entities (destination, origin, duration, travelers, start date), detects destination switches, selects the optimal route, persists all extracted data into shared state |
-| 1 | 🛫 **Flight Agent** | Parallel | Airport identification, airline recommendations, route analysis via AviationStack MCP |
-| 2 | 🏨 **Hotel Agent** | Parallel | Accommodation web search with destination anchoring via Tavily MCP |
+| 1 | 🛫 **Flight Agent** | Parallel | Google Flights schedules and fares via SerpApi MCP |
+| 2 | 🏨 **Hotel Agent** | Parallel | Google Hotels via SerpApi MCP for dated stays, with Tavily fallback |
 | 3 | Weather Agent | Parallel | Current conditions and available forecast intervals from OpenWeather |
 | 4 | 🛂 **Visa Agent** | Parallel | Visa requirements, entry rules, and travel advisories via Tavily MCP |
 | 5 | 🗺️ **Itinerary Agent** | Sequential (fan-in) | Day-by-day activity planning via `ThreadPoolExecutor`; supports surgical single-day editing |
@@ -90,7 +90,7 @@ The itinerary step runs only for new plans, rebuilds and edits. For a hotel-only
 - ⚡ **Graph-level parallelism** — flight, hotel, weather, visa agents run simultaneously in LangGraph threads
 - ⚡ **Async concurrency within agents** — `asyncio.gather()` fetches airports+airlines or weather+forecast concurrently
 - ⚡ **Itinerary parallelism** — days generated concurrently with `ThreadPoolExecutor(max_workers=5)`
-- 🧭 **Router Agent** — reads last 4 message turns + trip context for LLM-based intent classification; keyword short-circuit avoids unnecessary LLM calls; detects destination switches and clears stale state
+- 🧭 **Router Agent** — asks the primary Groq model to classify every request using trip context and up to four prior user messages. Invalid replies, API errors and timeouts fall back to local rules. A request for flights alone can run without an existing itinerary.
 - 🗃️ **Entity persistence** — `destination`, `origin`, `duration_days`, `travelers`, `trip_start_date` persisted in PostgreSQL checkpoint and carried forward automatically to every follow-up turn
 - ✂️ **Surgical day editing** — `_splice_day_into_itinerary()` regex-replaces only the targeted `## Day N` section in existing markdown; all other days untouched
 - 📡 **SSE streaming** — real-time agent progress delivered via Server-Sent Events; `{ type: "progress" }` per node; `active_agents` list drives retained-vs-running UI logic
@@ -98,7 +98,7 @@ The itinerary step runs only for new plans, rebuilds and edits. For a hotel-only
 - **Session persistence** uses PostgreSQL for encrypted session data, owner-scoped trip snapshots and LangGraph checkpoints.
 - 🐳 **Docker deployment** — multi-stage build with non-root user
 - 🏥 **Health checks** — `/health` endpoint for container orchestration
-- 🔄 **Graceful fallbacks** — AviationStack free-tier restrictions detected and handled; Redis down = transparent fallthrough to live APIs
+- 🔄 **Graceful fallbacks** — Missing flight quotes leave the budget incomplete. Searches work without Redis.
 - 🔄 **Rate-limit auto-retry** — `RateLimitedChatGroq` parses Groq's `"try again in Xs"` and sleeps exactly that long (up to 5 retries)
 - 🧪 **Test coverage** — Vitest + React Testing Library for frontend components
 
@@ -112,8 +112,8 @@ The itinerary step runs only for new plans, rebuilds and edits. For a hotel-only
 - **PostgreSQL** — local or cloud ([Neon](https://neon.tech/), [Render](https://render.com/), [Supabase](https://supabase.com/))
 - **API keys** (all have free tiers):
   - [Groq](https://console.groq.com/) — LLM inference
-  - [Tavily](https://tavily.com/) — hotel search + visa search
-  - [AviationStack](https://aviationstack.com/) — flight data
+  - [Tavily](https://tavily.com/) — fallback hotel search + visa search
+  - [SerpApi](https://serpapi.com/google-flights-api) — Google Flights
   - [OpenWeather](https://openweathermap.org/api) — weather forecasts
 
 ### Local Installation
@@ -157,7 +157,7 @@ GROQ_MODEL=openai/gpt-oss-20b
 
 # ---- MCP servers ----
 TAVILY_API_KEY=tvly-xxxxxxxxxxxxx
-AVIATIONSTACK_API_KEY=xxxxxxxxxxxxx
+SERPAPI_API_KEY=xxxxxxxxxxxxx
 OPENWEATHER_API_KEY=xxxxxxxxxxxxx
 
 # ---- LangGraph checkpointer + trips DB ----
@@ -181,10 +181,12 @@ SESSION_SECRET=replace_with_a_unique_random_secret
 | `SESSION_SECRET` | Required in production | Stable random secret shared by API instances | Random per development process |
 | `COOKIE_SECURE` | For HTTPS | Require secure session cookies | Enabled in production |
 | `TRUST_PROXY_HOPS` | For trusted proxies | Count of trusted proxy hops | Disabled |
-| `TAVILY_API_KEY` | ✅ | Hotel search + visa search via Tavily MCP | — |
-| `AVIATIONSTACK_API_KEY` | ✅ | Flight/airport data | — |
+| `TAVILY_API_KEY` | ✅ | Hotel fallback and visa search via Tavily MCP | — |
+| `SERPAPI_API_KEY` | Required for structured flight and hotel quotes | Google Flights and Google Hotels via MCP | — |
 | `OPENWEATHER_API_KEY` | ✅ | Weather forecasts | — |
 | `GROQ_MODEL` | ❌ | LLM model identifier | `openai/gpt-oss-20b` |
+| `GROQ_ITINERARY_API_KEY` | Optional | Separate server key for daily itineraries and edits. A session key takes precedence for all agents. | `GROQ_API_KEY` |
+| `GROQ_ITINERARY_MODEL` | Optional | Model for itinerary generation and edits | `GROQ_MODEL` |
 | `REDIS_URL` | ❌ | Cache server connection string | Disabled when unset |
 | `CACHE_ENABLED` | ❌ | Opt in to Redis caching with a configured `REDIS_URL` | `false` |
 | `CACHE_RECONNECT_SECONDS` | ❌ | Seconds before retrying failed Redis | `60` |
@@ -193,6 +195,14 @@ SESSION_SECRET=replace_with_a_unique_random_secret
 | `APP_PORT` | ❌ | Host-side port for Docker Compose | `5000` fallback, `8000` in the example |
 | `LANGCHAIN_TRACING_V2` | ❌ | LangSmith tracing (optional) | — |
 | `LANGCHAIN_API_KEY` | ❌ | LangSmith API key (optional) | — |
+
+The itinerary stage uses up to five async workers with SDK retries, rate-limit retries and a final pass over failed days. Progress is reported per agent. There is no separate itinerary deadline. A dedicated key in the same Groq organization shares its rate limits. Restart the server after editing the root `.env`.
+
+For flight quotes, include a departure city or IATA code, a destination, exact ISO dates and the number of adults. For example, try "Plan a 5-day trip from Delhi to Mumbai for 2 adults on 2027-02-15" with a future departure date. Flight searches are outbound only, even for trips with a return date. The flight budget excludes the journey home. The default cabin is economy. Ambiguous places require airport codes. The current search supports 1 to 9 adults.
+
+Each flight search makes one SerpApi request for up to three one-way options. Prices are USD snapshots for the entire group. Times are local to each airport. Ask "Refresh flights" for a fresh search or "Use flight option 2" to change the selected fare. The app does not book flights or track live delays.
+
+A dated hotel search uses the same SerpApi key. A four-day trip means three nights. Include an adult count and, for children, their ages (for example, ?2 adults and 2 children aged 6 and 9?). Complete requests use Google Hotels without a Groq extraction call. Incomplete or unavailable searches fall back to Tavily once. Web rates are estimates. Ask ?Use hotel option 2? to select a listed rate or ?Find cheaper hotels? to search by lowest price.
 
 **5. Setup PostgreSQL database**
 
@@ -376,7 +386,7 @@ The router runs first and the final agent assembles the plan once. **Retained** 
 
 Try `Plan a 5-day trip to Japan from Delhi for 2 people with a budget of $2,000`. The builder uses USD. The cap covers everyone unless you specify `per person`. Follow up with `Find cheaper hotels`, `Change my budget to $2,500` or `Remove the budget`. A nightly hotel limit or a flight limit stays separate from the trip cap.
 
-The planner prices one complete journey, normally a round trip. AviationStack supplies airport and airline information. Model fares are estimates. To supply a known price, say `My return flight costs $800 total` or `My return flight costs $400 per person`. To choose a listed alternative, say `Use flight option 2`. Missing fares leave the full cost unconfirmed. Refresh flights on older trips to get structured options.
+The planner searches for one-way flights only. SerpApi supplies structured Google Flights quotes. To supply a known price, say `My one-way flight costs $800 total` or `My one-way flight costs $400 per person`. Missing fares leave the full cost unconfirmed. Refresh flights on older trips to replace estimates with structured options.
 
 The estimate includes one nightly hotel rate, daily allowances of $50 for activities, $40 for meals and $20 for transport per traveler, and a 15% buffer. Missing hotel prices use a labeled $100 nightly estimate. The flight allowance reserves room for that buffer. An over-budget itinerary shows the shortfall without discounting prices.
 
@@ -401,9 +411,11 @@ After generating an itinerary with a start date:
 If you prefer structured input:
 
 1. Click the **sliders icon** next to the chat input
-2. Fill in origin, destination, travel dates, traveler count, budget level, and interests
-3. Click **Write my prompt** — your request is composed automatically
-4. Review and send, or edit before submitting
+2. Fill in your departure city, destination, flight departure date, duration, adult count and total group budget in USD.
+3. Add preferences such as “Start after 10 am, keep afternoons free and suggest vegetarian restaurants” in **Additional details**.
+4. Choose **Use this prompt** to copy the preview into the chat box. Review or edit it before sending. The router, itinerary planner and summary model receive your request, including those preferences.
+
+The four example cards send their prompts immediately. Each uses a future departure date, a specific route and a group budget. Bali flights use Denpasar (DPS), and the Europe rail example searches for the outbound flight to Amsterdam only.
 
 ## 🛠️ Development <a name = "development"></a>
 
@@ -444,19 +456,14 @@ If you prefer structured input:
 
 ### Running in Development Mode
 
-**Terminal 1: Start Express backend**
+After installing the Python, server and client dependencies, run these commands from the repository root.
 
 ```bash
-cd server
-npm run dev  # Uses nodemon for auto-reload
+npm ci --include=dev
+npm run dev
 ```
 
-**Terminal 2: Start Vite dev server**
-
-```bash
-cd client
-npm run dev  # Hot module replacement
-```
+On subsequent runs, use just `npm run dev`. This starts Express with nodemon and Vite with hot reload. Press Ctrl+C to stop both. To run one service separately, use `npm run dev --prefix server` or `npm run dev --prefix client`.
 
 Open `http://localhost:5173`. API requests and SSE streams are automatically proxied to Express on port **5000** via `vite.config.js`. SSE proxy buffering is disabled so streaming events arrive in real time.
 
@@ -555,8 +562,7 @@ If origin/destination aren't extracted, the visa query defaults to generic terms
 <details>
 <summary><b>Flight/hotel data missing</b></summary>
 
-**AviationStack free tier**: Airport/airline lookups may be blocked.
-→ The flight agent detects `"function_access_restricted"` and provides generic guidance instead.
+For missing flights, check `SERPAPI_API_KEY`, available searches, departure and arrival airport codes, dates and passenger count.
 
 **Tavily free tier**: 1000 searches/month.
 </details>
@@ -697,7 +703,7 @@ git diff --cached | grep -i "api_key\|password\|secret"
 
 **Data Providers:**
 - [Tavily](https://tavily.com/) — AI-optimized search API (hotels + visa)
-- [AviationStack](https://aviationstack.com/) — aviation data
+- [SerpApi](https://serpapi.com/google-flights-api) — Google Flights
 - [OpenWeather](https://openweathermap.org/) — weather forecasts
 
 **Infrastructure:**

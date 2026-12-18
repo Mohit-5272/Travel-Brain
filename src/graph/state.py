@@ -9,6 +9,7 @@ from langchain_core.messages import AnyMessage
 class TravelState(TypedDict):
     messages: Annotated[list[AnyMessage], operator.add]
     user_query: str
+    passport_country: str  # ISO alpha-3, independent of the departure city
     pricing: dict
     flight_options: list[dict]
     budget: dict
@@ -43,6 +44,7 @@ def initial_state(user_query: str) -> TravelState:
     return {
         "messages": [HumanMessage(content=user_query)],
         "user_query": user_query,
+        "passport_country": "",
         "pricing": {},
         "flight_options": [],
         "budget": {},

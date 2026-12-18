@@ -17,6 +17,7 @@ Streaming mode (stream: true in request):
 """
 
 import json
+import logging
 import os
 import sys
 import traceback
@@ -122,6 +123,11 @@ def run_turn(message, thread_id, *, resume, expected, streaming):
 
 
 def main():
+    for name in ("src.agents.itinerary_agent", "src.agents.final_agent", "src.clients.groq_limits"):
+        agent_log = logging.getLogger(name)
+        agent_log.setLevel(logging.INFO)
+        agent_log.addHandler(logging.StreamHandler(sys.stderr))
+        agent_log.propagate = False
     try:
         raw = sys.stdin.read()
         request = json.loads(raw)
@@ -135,7 +141,8 @@ def main():
         stream_mode = bool(request.get("stream", False))
 
         credentials = Credentials(
-            groq_api_key=request.get("groq_api_key") or os.getenv("GROQ_API_KEY"),
+            # Only a browser-supplied key should override agent-specific defaults.
+            groq_api_key=request.get("groq_api_key") or None,
             database_url=request.get("database_url") or os.getenv("DATABASE_URL"),
         )
 

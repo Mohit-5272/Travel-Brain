@@ -36,7 +36,7 @@ function StarRating({ rating }) {
 }
 
 /** Single hotel card */
-function HotelCard({ hotel }) {
+function HotelCard({ hotel, number }) {
   const {
     name,
     city,
@@ -48,6 +48,11 @@ function HotelCard({ hotel }) {
 
   return (
     <div className="hotel-card">
+      <small className="hotel-card-city">
+        Option {number} · {hotel.provider === "Google Hotels"
+          ? "Google Hotels · " + hotel.check_in + " to " + hotel.check_out
+          : "Estimated rates"}
+      </small>
       {/* Header row: name + price badge */}
       <div className="hotel-card-head">
         <div className="hotel-card-name-wrap">
@@ -134,7 +139,7 @@ export function HotelResults({ data }) {
   return (
     <div className="hotel-results">
       {hotels.map((hotel, i) => (
-        <HotelCard key={i} hotel={hotel} />
+        <HotelCard key={hotel.property_id || i} hotel={hotel} number={i + 1} />
       ))}
     </div>
   );

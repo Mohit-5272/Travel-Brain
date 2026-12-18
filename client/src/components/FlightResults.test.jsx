@@ -3,6 +3,18 @@ import { render, screen } from '@testing-library/react';
 import { FlightResults } from './FlightResults';
 
 describe('FlightResults', () => {
+  it('renders a dated provider snapshot with local segments and party total', () => {
+    const fare = { id: '1', source: 'provider', provider: 'Google Flights via SerpApi',
+      retrieved_at: '2026-12-18T07:09:29+00:00', travelers: 2, cabin: 'economy',
+      coverage: 'one_way', basis: 'party', currency: 'USD', amount: '264', high: '264',
+      legs: [{ from: 'Delhi', to: 'Mumbai', segments: [{ number: '6E 353', airline: 'IndiGo',
+        from: 'DEL', to: 'BOM', departure: '2027-02-15 03:30', arrival: '2027-02-15 05:55' }] }] };
+    render(<FlightResults data={{ ...fare, options: [fare], total_price: '$264.00' }} />);
+    expect(screen.getByText(/Google Flights via SerpApi/)).toBeInTheDocument();
+    expect(screen.getByText(/IndiGo 6E 353/)).toHaveTextContent('BOM 2027-02-15 05:55');
+    expect(screen.getByText(/Fare snapshot/)).toHaveTextContent(fare.retrieved_at);
+    expect(screen.getByText('$264.00')).toBeInTheDocument();
+  });
   it('shows the selected Japan estimate once for the whole group', () => {
     const fare = { id: '1', source: 'estimate', travelers: 2, coverage: 'return',
       basis: 'per_person', currency: 'USD', amount: '400', high: '400',

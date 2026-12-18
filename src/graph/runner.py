@@ -40,7 +40,8 @@ def trip_result(state, thread_id, previous_calls):
         "budget": budget,
         "budget_markdown": render_budget(budget) if budget else "",
         "flight_results_json": {
-            **fare, "total_price": flight_label(fare), "guidance": state.get("flight_results", ""),
+            **fare, "total_price": flight_label(fare),
+            "guidance": "" if fare.get("provider") else state.get("flight_results", ""),
             "options": state.get("flight_options", []),
         } if fare else None,
         "thread_id": thread_id,

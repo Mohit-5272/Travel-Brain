@@ -2,7 +2,7 @@ import json
 import re
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from langgraph.checkpoint.memory import InMemorySaver
 
@@ -13,15 +13,17 @@ from src.agents.hotel_agent import hotel_agent
 
 class Routing(unittest.TestCase):
     def setUp(self):
-        self.days = Mock(side_effect=self.day)
+        self.days = AsyncMock(side_effect=self.day)
         self.summary = Mock(return_value=SimpleNamespace(content="Overview"))
         self.hotel_price = 150
         self.offline = False
         for name in ("flight", "hotel", "weather", "visa"):
             self.enterContext(patch.object(graph, name + "_agent", self.provider(name)))
-        self.enterContext(patch("src.agents.itinerary_agent.get_llm", return_value=SimpleNamespace(invoke=self.days)))
+        self.enterContext(patch("src.agents.itinerary_agent.get_llm", return_value=SimpleNamespace(ainvoke=self.days)))
         self.enterContext(patch("src.agents.final_agent.get_llm", return_value=SimpleNamespace(invoke=self.summary)))
         self.router = self.enterContext(patch("src.agents.router_agent.get_llm"))
+        # Exercise local fallback by default. Intent tests supply explicit model replies.
+        self.router.return_value.invoke.return_value = SimpleNamespace(content="invalid")
         self.graph = graph.build_graph().compile(checkpointer=InMemorySaver())
         self.enterContext(patch.object(run_agent, "get_travel_graph", return_value=self.graph))
         self.checkpoint = None
@@ -39,7 +41,7 @@ class Routing(unittest.TestCase):
             return {name + "_results": value}
         return research
 
-    def day(self, messages):
+    def day(self, messages, **kwargs):
         prompt = messages[-1].content
         day = re.search(r"Day (\d+) of", prompt)[1]
         return SimpleNamespace(content=f"Morning: Café {day}, {prompt.split('User Request: ')[1].splitlines()[0]}",
@@ -52,13 +54,118 @@ class Routing(unittest.TestCase):
         events = [call.args[0] for call in emit.call_args_list]
         self.checkpoint = events[-1]["checkpoint_id"]
         self.summary.assert_called_once()
-        self.nodes = [e["agent"] for e in events[:-1]]
+        self.progress = [e for e in events[:-1] if e["status"] == "running"]
+        self.nodes = [e["agent"] for e in events[:-1] if e["status"] == "done"]
         if streaming:
             self.assertCountEqual(events[0]["data"]["active_agents"], self.nodes[1:])
             self.assertEqual(self.nodes.count("final"), 1)
         else:
             self.assertEqual(len(events), 1)
         return events[-1]
+
+    def test_agent_level_progress_only(self):
+        self.assertEqual(self.progress, [])
+        self.assertEqual(self.nodes.count("itinerary"), 1)
+
+    def test_summary_timeout_preserves_trip(self):
+        self.summary.side_effect = TimeoutError("private provider message")
+        with self.assertLogs("src.agents.final_agent", level="INFO") as logs:
+            result = self.turn("Refresh the summary")
+        self.assertEqual(result["itinerary"], self.first["itinerary"])
+        self.assertIn("Your trip details and current cost estimates are below.", result["answer"])
+        self.assertIn("[summary] status=fallback", logs.output[-1])
+        self.assertNotIn("private provider message", logs.output[-1])
+
+    def test_llm_first_on_initial_request_and_changed_travelers(self):
+        self.checkpoint = None
+        self.graph = graph.build_graph().compile(checkpointer=InMemorySaver())
+        model = self.router.return_value
+        model.invoke.reset_mock()
+        model.invoke.return_value = SimpleNamespace(content="flight")
+        with patch.object(run_agent, "get_travel_graph", return_value=self.graph):
+            for count in (2, 3):
+                query = f"flight for {count} people"
+                result = self.turn(query)
+                self.assertEqual(self.nodes, ["router", "flight", "final"])
+                self.assertEqual(result["budget"]["travelers"], count)
+                self.assertIn(query, model.invoke.call_args.args[0][-1].content)
+                self.assertFalse(result["itinerary"])
+        self.assertEqual(model.invoke.call_count, 2)
+        self.days.assert_not_called()
+
+    def test_valid_intent_wins_over_keywords(self):
+        self.router.return_value.invoke.return_value = SimpleNamespace(content="hotel")
+        with patch("src.agents.router_agent._fallback", side_effect=AssertionError):
+            result = self.turn("Leave the flights and visa alone. Find somewhere cheaper to sleep.")
+        self.assertEqual(self.nodes, ["router", "hotel", "final"])
+        self.assertEqual(result["itinerary"], self.first["itinerary"])
+        self.router.assert_called_with(agent="router")
+
+    def test_multiple_intents_and_day_edit(self):
+        self.router.return_value.invoke.return_value = SimpleNamespace(content="flight+hotel+edit:2")
+        result = self.turn("Find a cheaper way there and somewhere to sleep, then redo the second day")
+        self.assertCountEqual(self.nodes, ["router", "flight", "hotel", "itinerary", "final"])
+        self.assertEqual(result["turn"]["day"], 2)
+        self.days.assert_called_once()
+
+    def test_builder_preferences_reach_each_model(self):
+        self.router.return_value.invoke.return_value = SimpleNamespace(content="new_plan")
+        query = ("Plan a 4-day trip from Singapore to Bali for 2 adults. "
+                 "Find one-way flights departing on 2030-01-02. "
+                 "Suggest hotels and a day-by-day itinerary. Additional details: "
+                 "Keep the trip relaxed and start after 10 am.")
+        result = self.turn(query)
+        self.assertEqual(result["start_date"], "2030-01-02")
+        self.assertEqual(self.days.await_count, 4)
+        for call in [self.router.return_value.invoke.call_args, *self.days.await_args_list,
+                     self.summary.call_args]:
+            self.assertIn(query, call.args[0][-1].content)
+
+    def test_full_intent_and_failure_paths(self):
+        model = self.router.return_value
+        model.invoke.side_effect = [SimpleNamespace(content="new_plan"), TimeoutError(),
+                                    SimpleNamespace(content="hotel+unknown")]
+        self.turn("Start over")
+        self.assertEqual(len(self.nodes), 7)
+        self.turn("flight for 3 people")
+        self.assertEqual(self.nodes, ["router", "flight", "final"])
+        self.turn("Weather")
+        self.assertEqual(self.nodes, ["router", "weather", "final"])
+
+    def test_saved_provider_fare_and_selection(self):
+        from datetime import datetime, timezone
+        from src.agents.flight_agent import flight_agent
+        from src.utils.google_flights import collect_options
+
+        async def quotes(state, params):
+            def response(a, b, day, price, number):
+                return {"search_parameters": params,
+                        "search_metadata": {"created_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")},
+                        "best_flights": [{"price": price, "departure_token": "test-token",
+                            "flights": [{"departure_airport": {"id": a, "time": day + " 09:00"},
+                                         "arrival_airport": {"id": b, "time": day + " 11:00"},
+                                         "flight_number": number, "travel_class": "Economy"}]}]}
+            first = response("DEL", "BOM", "2030-02-01", 300, "AI 100")
+            first["best_flights"] += response("DEL", "BOM", "2030-02-01", 400, "AI 200")["best_flights"]
+            search = AsyncMock(return_value=first)
+            options = await collect_options(state, params, search)
+            search.assert_awaited_once_with(params)
+            return options
+
+        with patch.object(graph, "flight_agent", flight_agent), \
+             patch("src.agents.flight_agent.settings.SERPAPI_API_KEY", "fake"), \
+             patch("src.agents.flight_agent.fetch_options", side_effect=quotes) as fetch:
+            self.graph = graph.build_graph().compile(checkpointer=InMemorySaver())
+            self.checkpoint = None
+            with patch.object(run_agent, "get_travel_graph", return_value=self.graph):
+                first = self.turn("Plan a 5-day trip from Delhi to Mumbai for 2 adults on 2030-02-01")
+                self.assertEqual(first["budget"]["flights_total_usd"], 300)
+                self.turn("Use flight option 2")
+                saved = self.turn("Refresh the summary")
+                self.assertEqual(saved["budget"]["flights_total_usd"], 400)
+                self.assertEqual(saved["flight_results_json"]["legs"][0]["segments"][0]["number"], "AI 200")
+                self.assertNotIn("test-token", json.dumps(saved))
+                fetch.assert_awaited_once()
 
     def test_research_and_summary(self):
         self.hotel_price = 80
@@ -77,7 +184,7 @@ class Routing(unittest.TestCase):
                 self.assertEqual(result["start_date"], "2027-05-10")
                 self.assertEqual(result["visa_results"], "Paris visa")
         self.days.assert_not_called()
-        self.router.assert_not_called()
+        self.assertEqual(self.router.return_value.invoke.call_count, 7)
 
     def test_edit_and_mixed(self):
         for query in ("Change day 3", "find cheaper hotels and update day 3"):
@@ -198,6 +305,7 @@ class Routing(unittest.TestCase):
         with (
             patch.object(graph, "hotel_agent", hotel_agent),
             patch("src.agents.hotel_agent.tavily_mcp_search", return_value={"results": []}),
+            patch("src.agents.hotel_agent.google_hotels_search", return_value=[]),
             patch("src.agents.hotel_agent.get_llm", return_value=hotel_model),
         ):
             self.graph = graph.build_graph().compile(checkpointer=self.graph.checkpointer)
@@ -206,5 +314,5 @@ class Routing(unittest.TestCase):
         hotel_model.invoke.assert_called_once()
         self.summary.assert_called_once()
         self.days.assert_not_called()
-        self.assertEqual(result["llm_calls"], 2)
+        self.assertEqual(result["llm_calls"], 3)
         self.assertIn("$240.00", result["answer"])

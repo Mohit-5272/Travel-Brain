@@ -9,6 +9,7 @@ Only the trip-summary section still uses the LLM (1 call instead of 4).
 
 import logging
 import re
+from time import monotonic
 from typing import Optional
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -63,21 +64,27 @@ def generate_trip_summary(user_query: str, flight_results: str, hotel_results: s
     prompt = (
         f"Write a concise 2-3 sentence trip overview in plain English. Omit prices, numbers and budget verdicts.\n\n"
         f"Request: {user_query}\n"
-        f"Flights (excerpt): {flight_results[:400]}\n"
+        "Reflect the requested pace and personal preferences in the overview.\n"
+        "Omit flight details. The verified flight section is displayed separately.\n"
+        "Leave visa requirements to the separate visa section. Never infer citizenship from departure city.\n"
         f"Hotels (excerpt): {hotel_results[:300]}\n"
         f"Weather (excerpt): {weather_results[:300]}\n\n"
         f"Mention destination, trip length ({days} days), number of travelers ({travelers}), "
         f"and one key highlight. Keep it friendly and practical."
     )
+    started = monotonic()
+    log.info("[summary] status=started")
     try:
-        response = get_llm().invoke([
+        response = get_llm(agent="summary").invoke([
             SystemMessage(content=FINAL_SYSTEM_PROMPT),
             HumanMessage(content=prompt),
         ])
-        return clean_unicode(response.content)
+        summary = clean_unicode(response.content)
+        log.info("[summary] status=completed elapsed=%.2fs", monotonic() - started)
+        return summary
     except Exception as e:
-        log.warning("Trip summary LLM call failed: %s", e)
-        return f"Your {days}-day trip is ready! All the details are organized below."
+        log.warning("[summary] status=fallback elapsed=%.2fs error=%s", monotonic() - started, type(e).__name__)
+        return "Your trip details and current cost estimates are below."
 
 
 # ── Main agent ────────────────────────────────────────────────────────────────

@@ -90,6 +90,7 @@ RUN npm ci --prefix ./server --omit=dev
 # Copy application source
 COPY --chown=app:app server/       ./server/
 COPY --chown=app:app src/          ./src/
+COPY --chown=app:app client/src/utils/passports.json ./client/src/utils/passports.json
 COPY --chown=app:app run_agent.py  ./
 COPY --chown=app:app check_config.py ./
 COPY --chown=app:app pyproject.toml uv.lock ./

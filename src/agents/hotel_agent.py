@@ -1,23 +1,4 @@
-"""Finds hotel options for the destination through the Tavily MCP server.
-
-Data pipeline:
-  1. Tavily MCP search  → raw web snippets (messy, can include tour packages / nav text)
-  2. LLM + JsonOutputParser → clean, structured list of real hotels
-  3. Fallback to old regex extraction if the LLM call fails (keeps agent resilient)
-
-Output JSON shape (unchanged — final_agent.py relies on price_per_night_usd):
-  [
-    {
-      "name":               str,
-      "city":               str,
-      "price_per_night_usd": float | null,
-      "rating":             float | null,
-      "summary":            str,
-      "url":                str
-    },
-    ...
-  ]
-"""
+"""Use Google Hotels for dated stays and Tavily extraction as a fallback."""
 
 import json
 import logging
@@ -30,9 +11,10 @@ from pydantic import BaseModel, Field
 from src.agents.prompts import HOTEL_SEARCH_QUERY
 from src.clients.llm import get_llm
 from src.graph.state import TravelState
-from src.mcp_servers.remote import tavily_mcp_search
+from src.config import settings
+from src.mcp_servers.remote import google_hotels_search, tavily_mcp_search
 from src.utils.async_utils import bump_llm_calls, run_async, unwrap
-from src.utils.hotel_rates import nightly_usd, snippet_rate
+from src.utils.hotel_rates import hotel_search_params, nightly_usd, snippet_rate
 from src.utils.budget_input import research_constraints
 
 log = logging.getLogger(__name__)
@@ -172,6 +154,18 @@ def _legacy_extract(search_results: dict) -> list[dict]:
 
 def hotel_agent(state: TravelState):
     user_query = state["user_query"]
+    params = hotel_search_params(state)
+    if params and settings.SERPAPI_API_KEY:
+        try:
+            hotels = run_async(google_hotels_search(params))
+            if hotels:
+                return {
+                    "hotel_results": json.dumps(hotels),
+                    "messages": [AIMessage(content="Hotel information fetched.")],
+                    "llm_calls": 0,
+                }
+        except Exception as exc:
+            log.warning("Google Hotels unavailable (%s), using Tavily", type(exc).__name__)
 
     # Problem 3 fix: anchor the Tavily search with the persistent destination so
     # vague follow-ups like "find cheaper stays" don't lose the city name.
@@ -187,7 +181,7 @@ def hotel_agent(state: TravelState):
     try:
         hotel_results_raw = run_async(tavily_mcp_search(query))
     except Exception as exc:
-        log.warning("Hotel lookup failed: %s", exc)
+        log.warning("Hotel lookup failed (%s)", type(exc).__name__)
         return {"hotel_results": "Hotel information unavailable."}
     hotel_results     = unwrap(hotel_results_raw)
 
@@ -202,6 +196,7 @@ def hotel_agent(state: TravelState):
         formatted_hotels = _legacy_extract(hotel_results)
 
     for hotel in formatted_hotels:
+        hotel["provider"] = "Tavily"
         hotel["price_per_night_usd"] = nightly_usd(hotel.get("price_per_night_usd"))
 
     return {

@@ -658,13 +658,16 @@ svg { width: 1em; height: 1em; display: block; }
 
 .tb2-card {
   display: flex;
+  max-height: min(60dvh, 510px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   max-width: 880px;
   margin: 0 auto 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   background: var(--surface);
   box-shadow: var(--shadow-lg);
-  overflow: hidden;
+  overflow-x: hidden;
   animation: rise .28s cubic-bezier(.22,1,.36,1) both;
 }
 
@@ -706,6 +709,10 @@ svg { width: 1em; height: 1em; display: block; }
   border: 1px solid var(--border);
 }
 .tb2-preview-text {
+  max-height: 12em;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
   font-size: 12.5px;
   line-height: 1.55;
   color: var(--muted);
@@ -752,6 +759,7 @@ svg { width: 1em; height: 1em; display: block; }
 
 /* RIGHT — form panel */
 .tb2-form {
+  min-width: 0;
   position: relative;
   flex: 1;
   display: flex;
@@ -769,7 +777,6 @@ svg { width: 1em; height: 1em; display: block; }
   gap: 12px;
 }
 .tb2-row--2col { grid-template-columns: 1fr 1fr; }
-.tb2-row--3col { grid-template-columns: 1fr 1fr 1fr; }
 .tb2-field {
   display: flex;
   flex-direction: column;
@@ -783,8 +790,7 @@ svg { width: 1em; height: 1em; display: block; }
   text-transform: uppercase;
   color: var(--muted);
 }
-.tb2-input-wrap,
-.tb2-select-wrap {
+.tb2-input-wrap {
   position: relative;
   display: flex;
   align-items: center;
@@ -815,24 +821,10 @@ svg { width: 1em; height: 1em; display: block; }
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
 .tb2-input::placeholder { color: var(--muted); }
-.tb2-select {
-  width: 100%;
-  padding: 9px 30px 9px 32px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--surface-raised);
-  color: var(--text);
-  font: inherit;
-  font-size: 13px;
-  outline: none;
-  appearance: none;
-  -webkit-appearance: none;
-  cursor: pointer;
-  transition: border-color .15s, box-shadow .15s;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238FA9B2' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 10px center;
-}
+.tb2-plain { padding-left: 11px; min-width: 0; }
+.tb2-plain[type="date"] { color-scheme: dark; }
+[data-theme="light"] .tb2-plain[type="date"] { color-scheme: light; }
+textarea.tb2-plain { resize: vertical; min-height: 70px; line-height: 1.45; }
 
 /* Duration "days" suffix + Budget dollar prefix */
 .tb2-input--suffix {
@@ -862,25 +854,22 @@ svg { width: 1em; height: 1em; display: block; }
 .tb2-input[type="number"]::-webkit-inner-spin-button,
 .tb2-input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 .tb2-input[type="number"] { -moz-appearance: textfield; }
-.tb2-select:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
-}
-[data-theme="light"] .tb2-select {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%234A6570' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
-}
-
-@media (max-width: 640px) {
+@media (max-width: 740px), (max-height: 620px) {
   .tb2-card { flex-direction: column; }
+  .tb2-form { flex: none; order: -1; padding: 26px 16px 16px; }
   .tb2-brand {
     flex: none;
     border-right: none;
-    border-bottom: 1px solid var(--border);
-    padding: 20px 20px 18px;
+    border-top: 1px solid var(--border);
+    padding: 16px;
   }
-  .tb2-brand-title { font-size: 22px; }
-  .tb2-row--2col,
-  .tb2-row--3col { grid-template-columns: 1fr; }
+  .tb2-brand-title { font-size: 20px; }
+  .tb2-preview-text { max-height: none; }
+}
+@media (max-width: 420px) {
+  .tb2-row--2col { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .tb2-row:has(#tb2-flight-date) { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); }
+  .tb2-label { font-size: 10px; }
 }
 
 /* ---------------- buttons ---------------- */

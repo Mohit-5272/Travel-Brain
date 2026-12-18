@@ -4,7 +4,7 @@ from decimal import Decimal, ROUND_DOWN
 
 from src.utils.flight_prices import select_flight
 from src.utils.budget_input import exchange_rates
-from src.utils.hotel_rates import hotel_prices, requests_cheaper_hotels
+from src.utils.hotel_rates import hotel_quotes, requests_cheaper_hotels
 from src.utils.money import CENT, amount, cents, usd
 
 BUFFER = Decimal("0.15")
@@ -67,7 +67,7 @@ def calculate(state, rates, today):
 
     daily = {k: Decimal(v * days * travelers) for k, v in DAILY.items()}
     flexible = sum(daily.values())
-    prices = hotel_prices(state.get("hotel_results", ""))
+    prices, stay_totals = hotel_quotes(state.get("hotel_results", ""), nights)
     cheapest = state.get("use_cheapest_hotel", False)
     if "hotel" in state.get("research_agents", []):
         cheapest = requests_cheaper_hotels(state["user_query"])
@@ -93,6 +93,12 @@ def calculate(state, rates, today):
     if hotel_cap is not None and nightly > hotel_cap:
         notes.append(f"Hotel estimate exceeds the nightly limit of {money(hotel_cap)}.")
     hotel_total = nightly * nights
+    if hotel_id in stay_totals:
+        hotel_total = stay_totals[hotel_id]
+        basis += " from Google Hotels (rounded)"
+    elif prices and not hotel_id and len(stay_totals) == len(prices):
+        hotel_total = cents(sum(stay_totals.values()) / len(stay_totals))
+        basis = "Average Google Hotels rate (rounded)"
     base = flexible + hotel_total
 
     def totals(fare):
@@ -156,9 +162,10 @@ def flight_label(fare):
 def render_budget(b):
     flight = b["flight"]
     lo, hi = b["minimum"], b["maximum"]
+    flight_row = "Flights (one-way only)" if flight and flight["coverage"] == "one_way" else "Flights"
     label = "Grand Total" if flight else "Estimated costs excluding flights"
     rows = [
-        ("Flights", flight_label(flight)),
+        (flight_row, flight_label(flight)),
         (f"Hotels ({b['nights']} nights)", money(b["hotels_total_usd"])),
         ("Activities", money(b["daily"]["activities"])),
         ("Meals", money(b["daily"]["meals"])),
@@ -177,6 +184,8 @@ def render_budget(b):
         basis = "per person" if flight["basis"] == "per_person" else "for the group"
         source = {"estimate": "Model estimate, not a live quote", "provider": "Provider quote", "user": "Your fare"}[flight["source"]]
         lines += ["", f"{source}. Option {flight['id']} costs {flight['currency']} {raw} {basis}. {b['flight_reason']}."]
+        if flight.get("provider"):
+            lines.append(f"{flight['provider']} snapshot from {flight['retrieved_at']}. Refresh flights before booking.")
     if b["cap"]:
         original = b["cap"]
         scope = "per person" if original["scope"] == "per_person" else "for the group"

@@ -1,5 +1,5 @@
 """A fare covers one journey. Alternatives and fee descriptions never enter the sum."""
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import json
 import re
@@ -78,6 +78,8 @@ def validate_option(row, state, index, source="estimate"):
             high += leg_high
         normalized.append({"from": a, "to": b, "date": when, "airline": str(leg.get("airline") or "")[:80],
                            "duration": str(leg.get("duration") or "")[:40]})
+        if source == "provider" and leg.get("segments"):
+            normalized[-1].update(segments=leg["segments"], layover=leg.get("layover", ""))
     if row.get("amount") is not None:
         low, high = _price(row, currency)
     return {"id": str(index), "source": source, "coverage": coverage, "basis": basis,
@@ -106,14 +108,30 @@ def parse_flights(content, state):
     return (guidance if isinstance(guidance, str) else "Flight guidance unavailable."), options
 
 
+def expired_quote(option):
+    if not option.get("provider"):
+        return False
+    try:
+        age = datetime.now(timezone.utc) - datetime.fromisoformat(option["retrieved_at"])
+        return age > timedelta(hours=1)
+    except (KeyError, ValueError, TypeError):
+        return True
+
+
 def select_flight(state, rates, today, flight_cap):
     pricing = state.get("pricing", {})
     travelers = state.get("travelers") or 2
     candidates = []
-    journey = "one-way" if pricing.get("coverage") == "one_way" else "return"
+    # Respect saved or manually entered fares. All new provider searches are outbound only.
+    existing = state.get("flight_options") or []
+    coverage = pricing.get("coverage") or (existing[0]["coverage"] if existing else "one_way")
+    journey = "one-way" if coverage == "one_way" else "return"
     missing = f"No complete fare available. Provide an origin and a {journey} fare or refresh flights."
     for option in state.get("flight_options", []):
-        if option["coverage"] != pricing.get("coverage", "return") or option["travelers"] != travelers:
+        if expired_quote(option):
+            missing = "Flight snapshot expired. Refresh flights to update the budget."
+            continue
+        if option["coverage"] != coverage or option["travelers"] != travelers:
             continue
         if pricing.get("cabin") and pricing["cabin"] != option["cabin"]:
             continue

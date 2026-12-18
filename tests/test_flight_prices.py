@@ -40,6 +40,7 @@ class FlightPrices(unittest.TestCase):
 
     def test_one_way(self):
         outbound = dict(self.option, coverage="one_way", legs=self.option["legs"][:1])
+        self.s["pricing"]["coverage"] = "return"
         self.assertIsNone(self.select(outbound))
         self.s["pricing"]["coverage"] = "one_way"
         self.assertEqual(self.select(outbound)["high_usd"], 800)

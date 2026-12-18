@@ -65,11 +65,9 @@ def pricing_for_turn(state, reset=False):
         rates[match[2].upper()] = {"per_usd": match[1], "date": date.today().isoformat(), "source": "user"}
     pricing["rates"] = rates
     _apply(pricing, _FX.sub("", text))
-    if re.search(r"\bone[ -]way\b", text, re.I):
-        pricing["coverage"] = "one_way"
-    elif re.search(r"\b(round[ -]trip|return flight)\b", text, re.I):
-        pricing["coverage"] = "return"
     cabin = re.search(r"\b(premium economy|economy|business|first) (?:class|flights?)\b", text, re.I)
+    if not cabin:
+        cabin = re.search(r"\b(?:fly|flying|in|cabin|switch to) (premium economy|economy|business)\b", text, re.I)
     if cabin:
         pricing["cabin"] = cabin[1].lower()
     return pricing
@@ -78,7 +76,7 @@ def pricing_for_turn(state, reset=False):
 def research_constraints(state):
     pricing = state.get("pricing", {})
     context = {key: pricing[key] for key in ("cap", "hotel_cap", "flight_cap", "cabin") if key in pricing}
-    context.update(travelers=state.get("travelers") or 2, coverage=pricing.get("coverage", "return"))
+    context.update(travelers=state.get("travelers") or 2, coverage=pricing.get("coverage", "one_way"))
     return json.dumps(context)
 
 

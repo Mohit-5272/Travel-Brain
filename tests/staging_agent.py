@@ -33,7 +33,7 @@ flight_agent, weather_agent, visa_agent, hotel_agent, itinerary_agent, final_age
 
 
 def model(reply):
-    return lambda: SimpleNamespace(invoke=lambda messages: SimpleNamespace(
+    return lambda **kwargs: SimpleNamespace(invoke=lambda messages: SimpleNamespace(
         content=reply(messages[-1].content), response_metadata={}))
 
 
@@ -57,23 +57,33 @@ def hotels(prompt):
     ]})
 
 
-flight_agent._fetch_aviation_data = AsyncMock(return_value=([], []))
-def flight(prompt):
-    if "Destination: Japan" not in prompt:
-        return "Test flight $200"
-    return json.dumps({"guidance": "Synthetic fares", "options": [
-        {"currency": "USD", "amount": price, "coverage": "return", "basis": "per_person",
-         "legs": [{"from": "Delhi", "to": "Japan"}, {"from": "Japan", "to": "Delhi"}]}
-        for price in (400, 12570)
-    ]})
+# The legacy budget scenario uses synthetic fares without live dates or airports.
+from src.utils.flight_prices import validate_option
+from src.graph import graph
 
 
-flight_agent.get_llm = model(flight)
+def fixture_flights(state):
+    if state["destination"] != "Japan":
+        return {"flight_results": "Test flight $200", "flight_options": []}
+    options = [validate_option({
+        "currency": "USD", "amount": price, "coverage": "one_way", "basis": "per_person",
+        "legs": [{"from": "Delhi", "to": "Japan"}]
+    }, state, index, source="provider") for index, price in enumerate((400, 12570), 1)]
+    return {"flight_results": "Synthetic fares", "flight_options": options}
+
+
+graph.flight_agent = fixture_flights
+import_module("src.agents.router_agent").get_llm = lambda **kwargs: model(lambda _: "invalid")()
 weather_agent._fetch_weather_data = weather
 hotel_agent.tavily_mcp_search = AsyncMock(return_value={"results": []})
+hotel_agent.google_hotels_search = AsyncMock(return_value=[])
 hotel_agent.get_llm = model(hotels)
-visa_agent.tavily_mcp_search = AsyncMock(return_value={"results": []})
+visa_agent.google_visa_search = AsyncMock(return_value=["Source: https://example.org\nSynthetic entry information"])
 visa_agent.get_llm = model(lambda _: "Synthetic entry information")
-itinerary_agent.get_llm = model(day)
+async def itinerary_reply(messages, **kwargs):
+    return SimpleNamespace(content=day(messages[-1].content))
+
+
+itinerary_agent.get_llm = lambda **kwargs: SimpleNamespace(ainvoke=itinerary_reply)
 final_agent.get_llm = model(lambda _: "Synthetic overview")
 run_agent.main()

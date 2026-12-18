@@ -10,10 +10,20 @@
  */
 
 const { spawn } = require("child_process");
+const { createInterface } = require("node:readline");
 const path = require("path");
 
 // Project root is two levels above /server/services/
 const PROJECT_ROOT = path.resolve(__dirname, "..", "..");
+
+function watchDiagnostics(proc) {
+  // Only forward timings, quota counters and HTTP codes. Never forward provider messages.
+  const quota = /^\[itinerary\] groq tokens=(?:\d+|-) requests=(?:\d+|-) wait=\d+\.\d+s$/;
+  const timing = /^(?:\[itinerary\] day=\d+\/\d+ attempt=[12]|\[summary\]) (?:http_status=[45]\d\d|status=started|status=(?:completed|timeout|failed|fallback) elapsed=\d+\.\d+s(?: error=\w+)?)$/;
+  createInterface({ input: proc.stderr }).on("line", line => {
+    if (timing.test(line) || quota.test(line)) console.info("[worker %d] %s", proc.pid, line);
+  });
+}
 
 /**
  * Normalize a Windows path for use as a CLI argument to uv/python.
@@ -59,8 +69,7 @@ function runPython(scriptName, inputData, timeoutMs = 5 * 60 * 1000) {
       stdout += chunk.toString();
     });
 
-    // Provider diagnostics may contain prompts or credentials.
-    proc.stderr.resume();
+    watchDiagnostics(proc);
 
     proc.on("error", (err) => {
       if (!finished) {
@@ -175,8 +184,7 @@ function streamPython(
     }
   });
 
-  // Never forward raw provider errors or tracebacks to server logs.
-  proc.stderr.resume();
+  watchDiagnostics(proc);
 
   proc.on("error", (err) => {
     if (!finished) {
