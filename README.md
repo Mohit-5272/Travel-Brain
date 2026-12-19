@@ -16,9 +16,12 @@
   Describe your trip in plain English and get comprehensive plans with flights, hotels, weather, visa requirements, and day-by-day itineraries — planned by seven agents with four parallel research tasks, with full multi-turn conversational follow-ups.
 </p>
 
+[![TravelBrain home screen in dark mode with saved trips, four sample routes and the trip prompt box](docs/screenshots/home.png)](docs/screenshots/home.png)
+
 ## 📝 Table of Contents
 
 - [About](#about)
+- [Screenshots](#screenshots)
 - [Architecture](#architecture)
   - [MCP servers and clients](#mcp-servers-and-clients)
 - [Features](#features)
@@ -53,6 +56,18 @@ The system features a **Router Agent** that intelligently dispatches work to the
 - **Private history** keeps the five most recently saved trips per browser session. Selecting a trip restores its saved result and conversation thread.
 - **Calendar export** uses the complete itinerary even when the current reply displays a single day.
 - **Streaming progress** marks skipped steps as Retained. Redis caching is disabled by default.
+
+## Screenshots
+
+Follow a five-day trip from Bengaluru to Bangkok, from the initial request to a quieter third day. These screenshots use sample trips, progress events and hotel rates. Select any image to view it at full size.
+
+| Build the trip | Track the agents |
+| :---: | :---: |
+| [![Trip Builder with a departure date, two adults, a $1,800 group budget and a request for free evenings](docs/screenshots/trip-builder.png)](docs/screenshots/trip-builder.png) | [![Seven-agent progress panel showing completed flight research and ongoing hotel, weather and visa searches](docs/screenshots/agent-progress.png)](docs/screenshots/agent-progress.png) |
+
+| Compare cheaper hotels | Edit a single day |
+| :---: | :---: |
+| [![Two Bangkok hotel options with nightly prices, ratings and an estimated four-night cost](docs/screenshots/hotel-options.png)](docs/screenshots/hotel-options.png) | [![Updated day three with a late breakfast, a river crossing and a free evening](docs/screenshots/day-edit.png)](docs/screenshots/day-edit.png) |
 
 ## 🏗️ Architecture <a name = "architecture"></a>
 
