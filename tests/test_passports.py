@@ -1,12 +1,12 @@
 import unittest
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 from src.agents.router_agent import Intent, router_agent
 from src.agents.visa_agent import visa_agent
 from src.clients.llm import get_llm
 from src.graph.state import initial_state
 from src.mcp_servers.remote import google_visa_search
+from src.mcp_servers.response import ToolResponse
 from src.utils.passports import ASK_DESTINATION, ASK_PASSPORT, PASSPORTS, passport_code, read_passport
 
 
@@ -26,29 +26,28 @@ class PassportTests(unittest.TestCase):
 
     @patch("src.mcp_servers.remote.SERPAPI_API_KEY", "test")
     @patch("src.agents.visa_agent.google_visa_search", google_visa_search.uncached)
-    @patch("src.mcp_servers.remote.get_client")
+    @patch("src.mcp_servers.serpapi.invoke_session_tool")
     @patch("src.agents.visa_agent.get_llm")
-    def test_google_visa_mcp(self, llm, client):
+    def test_google_visa_mcp(self, llm, search):
         state = dict(initial_state("Nationality: Indian"), destination="Japan")
-        session = client.return_value.session.return_value.__aenter__.return_value
-        response = SimpleNamespace(isError=False, structuredContent={"result": {"organic_results": [
+        search.return_value = ToolResponse(isError=False, text="", structuredContent={"result": {"organic_results": [
             None, {"snippet": "Missing URL"}, {"link": "https://example.org", "snippet": "Entry details"}
         ]}})
-        session.call_tool = AsyncMock(return_value=response)
         llm.return_value.invoke.return_value.content = "Summary"
         self.assertEqual(visa_agent(state)["llm_calls"], 1)
         llm.assert_called_once_with(agent="visa")
-        client.return_value.session.assert_called_once_with("serpapi")
-        session.call_tool.assert_awaited_once()
-        tool, args = session.call_tool.call_args.args
-        self.assertEqual((tool, args["mode"], args["params"]["engine"]), ("search", "complete", "google"))
-        self.assertIn("India visiting Japan", args["params"]["q"])
+        query = ("visa entry requirements for passport holders from India visiting Japan "
+                 "official government embassy e-visa on arrival")
+        search.assert_awaited_once_with(
+            "serpapi", "search", {"params": {"engine": "google", "q": query, "hl": "en"},
+                                  "mode": "complete"}, structured=True
+        )
         prompt = llm.return_value.invoke.call_args.args[0][-1].content
         self.assertIn("Source: https://example.org\nEntry details", prompt)
         self.assertNotIn("Missing URL", prompt)
 
         for payload in ({"organic_results": []}, {"error": "quota exceeded"}):
-            response.structuredContent = payload
+            search.return_value = ToolResponse(isError=False, text="", structuredContent=payload)
             with self.assertLogs("src.agents.visa_agent", level="ERROR"):
                 result = visa_agent(state)
             self.assertEqual(result["llm_calls"], 0)

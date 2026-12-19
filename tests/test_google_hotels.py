@@ -1,13 +1,12 @@
 import json
 import unittest
-from contextlib import asynccontextmanager
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 from src.agents.hotel_agent import hotel_agent
 from src.agents.router_agent import Intent, router_agent
 from src.clients.cache import build_key
 from src.mcp_servers.remote import google_hotels_search
+from src.mcp_servers.response import ToolResponse
 from src.utils.hotel_rates import google_hotel_records, hotel_search_params
 from src.utils.trip_budget import turn_budget
 
@@ -28,20 +27,21 @@ class Hotels(unittest.TestCase):
 
     def test_mcp_and_budget(self):
         payload = self.data(self.property, self.property)
-        response = SimpleNamespace(isError=False, structuredContent={"result": json.dumps(payload)})
-        session = SimpleNamespace(call_tool=AsyncMock(return_value=response))
-
-        @asynccontextmanager
-        async def connect(name):
-            self.assertEqual(name, "serpapi")
-            yield session
-
-        with patch("src.mcp_servers.remote.get_client", return_value=SimpleNamespace(session=connect)), \
-             patch("src.agents.hotel_agent.google_hotels_search", google_hotels_search.uncached), \
+        response = ToolResponse(isError=False, text="", structuredContent={"result": json.dumps(payload)})
+        with patch("src.mcp_servers.serpapi.invoke_session_tool", return_value=response) as search, \
+             patch("src.clients.cache.get_client") as cache, \
              patch("src.agents.hotel_agent.get_llm") as llm, \
              patch("src.agents.hotel_agent.tavily_mcp_search") as tavily:
+            cache.return_value.get.return_value = None
             result = hotel_agent(self.state)
-        session.call_tool.assert_awaited_once_with("search", {"params": self.params, "mode": "complete"})
+            key, ttl, cached = cache.return_value.setex.call_args.args
+            self.assertEqual(key, build_key("serpapi:hotels", (self.params,), {}))
+            self.assertEqual(ttl, google_hotels_search.cache_ttl)
+            cache.return_value.get.return_value = cached
+            self.assertEqual(hotel_agent(self.state)["hotel_results"], result["hotel_results"])
+        search.assert_awaited_once_with(
+            "serpapi", "search", {"params": self.params, "mode": "complete"}, structured=True
+        )
         llm.assert_not_called()
         tavily.assert_not_called()
         self.assertEqual(result["llm_calls"], 0)
