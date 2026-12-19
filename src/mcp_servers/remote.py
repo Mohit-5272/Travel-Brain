@@ -8,8 +8,8 @@ import asyncio
 
 from src.clients.cache import async_cached
 from src.config.settings import CACHE_TTL_HOTELS, SERPAPI_API_KEY
-from src.mcp_servers.config import get_client, load_tools, require_tools
-from src.mcp_servers.serpapi import decode_payload
+from src.mcp_servers.config import load_tools, require_tools
+from src.mcp_servers.serpapi import decode_payload, invoke_search
 from src.utils.hotel_rates import google_hotel_records
 
 SERVER_NAME = "tavily"
@@ -20,8 +20,8 @@ _search_tool = None
 
 
 async def _serpapi_search(params: dict) -> dict:
-    async with asyncio.timeout(45), get_client().session("serpapi") as session:
-        response = await session.call_tool("search", {"params": params, "mode": "complete"})
+    async with asyncio.timeout(45):
+        response = await invoke_search(params)
     if response.isError:
         raise ValueError("SerpApi search failed")
     payload = decode_payload(response)

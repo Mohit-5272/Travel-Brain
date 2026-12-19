@@ -1,16 +1,15 @@
 import asyncio
 import json
 import unittest
-from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from src.agents.flight_agent import flight_agent
 from src.agents.router_agent import router_agent
 from src.graph.runner import trip_result
 from src.mcp_servers.flights import FlightSearchError, decode_result
-from src.utils.google_flights import airports, collect_options, resolve, search_params
+from src.mcp_servers.response import ToolResponse
+from src.utils.google_flights import airports, collect_options, fetch_options, resolve, search_params
 from src.utils.trip_budget import turn_budget
 
 
@@ -42,10 +41,13 @@ class Flights(unittest.TestCase):
 
     def test_outbound_only_and_restored_result(self):
         raw = self.response(self.outbound, self.outbound)
-        result = SimpleNamespace(isError=False, structuredContent={"result": json.dumps(raw)})
-        options = self.collect(decode_result(result))
-        self.search.assert_awaited_once()
-        params = self.search.await_args.args[0]
+        result = ToolResponse(isError=False, text="", structuredContent={"result": json.dumps(raw)})
+        params = search_params(self.state)
+        with patch("src.mcp_servers.serpapi.invoke_session_tool", return_value=result) as search:
+            options = asyncio.run(fetch_options(self.state, params))
+        search.assert_awaited_once_with(
+            "serpapi", "search", {"params": raw["search_parameters"], "mode": "complete"}, structured=True
+        )
         self.assertEqual(params["type"], 2)
         self.assertNotIn("departure_token", params)
         self.assertNotIn("return_date", params)
@@ -197,16 +199,8 @@ class Flights(unittest.TestCase):
             self.collect(wrong)
 
     def diagnostic_run(self, payload):
-        search = AsyncMock(return_value=payload)
-
-        @asynccontextmanager
-        async def session():
-            async def request(params):
-                return decode_result(await search(params))
-            yield request
-
         with patch("src.agents.flight_agent.settings.SERPAPI_API_KEY", "SECRET"), \
-                patch("src.utils.google_flights.flight_search", session), \
+                patch("src.mcp_servers.serpapi.invoke_session_tool", return_value=payload) as search, \
                 self.assertLogs("travel.flights", level="INFO") as logs:
             result = flight_agent(self.state)
         output = "\n".join(logs.output)
@@ -216,7 +210,7 @@ class Flights(unittest.TestCase):
         return result, output, search
 
     def test_diagnostics_separate_input_and_provider_errors(self):
-        raw = SimpleNamespace(isError=True, structuredContent={"error": "Invalid arrival_id SECRET"})
+        raw = ToolResponse(isError=True, text="Invalid arrival_id SECRET")
         result, output, search = self.diagnostic_run(raw)
         search.assert_awaited_once()
         self.assertIn("route=DEL->BOM date=2030-01-02 adults=2 class=1 type=2", output)
@@ -229,7 +223,7 @@ class Flights(unittest.TestCase):
 
     def test_diagnostics_report_empty_filtered_and_verified_fares(self):
         data = self.response()
-        raw = SimpleNamespace(isError=False, structuredContent=data)
+        raw = ToolResponse(isError=False, text="", structuredContent=data)
         _, output, _ = self.diagnostic_run(raw)
         self.assertIn("rows=0", output)
         data["other_flights"] = [self.inbound, dict(self.outbound, price=None), {}]
@@ -249,7 +243,7 @@ class Flights(unittest.TestCase):
 
     def test_errors_are_safe(self):
         for message in ["invalid api key", "quota reached"]:
-            raw = SimpleNamespace(isError=True, structuredContent={"error": message + " SECRET"})
+            raw = ToolResponse(isError=True, text=message + " SECRET")
             with self.assertRaises(FlightSearchError) as caught:
                 decode_result(raw)
             self.assertNotIn("SECRET", str(caught.exception))

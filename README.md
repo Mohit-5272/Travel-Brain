@@ -20,6 +20,7 @@
 
 - [About](#about)
 - [Architecture](#architecture)
+  - [MCP servers and clients](#mcp-servers-and-clients)
 - [Features](#features)
 - [Getting Started](#getting_started)
 - [Deployment](#deployment)
@@ -37,13 +38,13 @@ The system features a **Router Agent** that intelligently dispatches work to the
 
 | # | Agent | Runs | Responsibility |
 |---|-------|------|----------------|
-| 0 | 🧭 **Router Agent** | Always (first) | Extracts entities (destination, origin, duration, travelers, start date), detects destination switches, selects the optimal route, persists all extracted data into shared state |
-| 1 | 🛫 **Flight Agent** | Parallel | Google Flights schedules and fares via SerpApi MCP |
+| 0 | 🧭 **Router Agent** | Always first | Classifies intent with Groq, falls back to local rules, and extracts trip details for the shared state |
+| 1 | 🛫 **Flight Agent** | Parallel | One-way Google Flights schedules and group fares via SerpApi MCP |
 | 2 | 🏨 **Hotel Agent** | Parallel | Google Hotels via SerpApi MCP for dated stays, with Tavily fallback |
-| 3 | Weather Agent | Parallel | Current conditions and available forecast intervals from OpenWeather |
-| 4 | 🛂 **Visa Agent** | Parallel | Visa requirements, entry rules, and travel advisories via Tavily MCP |
-| 5 | 🗺️ **Itinerary Agent** | Sequential (fan-in) | Day-by-day activity planning via `ThreadPoolExecutor`; supports surgical single-day editing |
-| 6 | 📋 **Final Agent** | Sequential | 1 LLM call for trip summary; pure-Python budget estimation; full plan assembly |
+| 3 | 🌤️ **Weather Agent** | Parallel | Current conditions and forecast intervals from OpenWeather via the local FastMCP server |
+| 4 | 🛂 **Visa Agent** | Parallel | Searches Google via SerpApi for the traveler's passport country and destination, then summarizes the source snippets |
+| 5 | 🗺️ **Itinerary Agent** | After research | Generates days with up to five async workers or edits one existing day |
+| 6 | 📋 **Final Agent** | Last | Requests one trip summary, calculates the budget in Python and assembles the plan |
 
 **Key capabilities:**
 
@@ -67,7 +68,22 @@ The browser first requests `GET /api/trips` to establish its session. Express cr
 
 Both `POST /api/travel` and `GET /api/travel/stream` accept `message` and an optional `thread_id`. The streaming route sends `progress` and `done` before confirming persistence with `trip_saved` or `trip_save_failed`. The JSON route returns `saved`. When acknowledgement is lost, **Check again** verifies the exact saved turn without submitting another plan.
 
-The itinerary step runs only for new plans, rebuilds and edits. For a hotel-only request the typical model work is hotel extraction and a final summary. Ambiguous routing, retries and provider failures affect the count. No day generation is needed for a research-only request.
+The itinerary step runs only for new plans, rebuilds and edits. For example, “Find cheaper hotels” runs the router, hotel search and final summary. A successful Google Hotels lookup supplies structured prices directly. The Tavily fallback adds a model call to extract hotel details.
+
+### MCP servers and clients
+
+TravelBrain uses **LangChain MCP Adapters** for all Model Context Protocol (MCP) client calls. The shared `MultiServerMCPClient` discovers tools on the requested server only. A Weather lookup can run even if another provider is unavailable.
+
+| Server | Transport | How TravelBrain uses it |
+| --- | --- | --- |
+| Weather | Local stdio | The app starts its **standalone FastMCP v2** server with the project Python interpreter. It calls `get_current_weather` and `get_forecast` concurrently with the same `city`. |
+| AviationStack | Local stdio | Optional airport and airline tools run in a separate `uvx` environment with `mcp<2`. One-way fare searches use SerpApi. |
+| SerpApi | Streamable HTTP | Google Flights, Google Hotels and Google Search for visa information share the `search` tool. |
+| Tavily | Streamable HTTP | The hotel agent calls `tavily_search` when a structured hotel search is unavailable or incomplete. |
+
+Each uncached SerpApi lookup opens a session, discovers the tool and invokes `search` once with the original `params` and `mode="complete"`. A unique tool-call ID preserves structured results. The response handler checks error status first and supports structured data, JSON and plain text. Flight searches have a 75-second timeout. Hotel and visa searches have a 45-second timeout.
+
+The app starts local MCP servers as needed. You do not need to open extra ports. The MCP Python SDK remains a transitive dependency of FastMCP and the adapters.
 
 ## ✨ Features <a name = "features"></a>
 
@@ -75,7 +91,7 @@ The itinerary step runs only for new plans, rebuilds and edits. For a hotel-only
 
 - 💬 **Natural language planning** — no forms, just conversation
 - 🔄 **Multi-turn follow-ups** — refine flights, hotels, weather, visa, or specific days; previous agent outputs are preserved with a **✓ Retained** badge
-- 🛂 **Visa & entry requirements** — automatic search for visa type, required documents, processing time, and travel advisories
+- 🛂 **Visa & entry requirements** — passport-specific research with a clarification prompt when the passport country or destination is missing
 - 🗂️ **Saved trips sidebar** — up to 5 past trips stored and instantly restorable; follow-up queries update the same card (no duplicates)
 - 📅 **iCal export** — download your itinerary as a `.ics` file for Apple Calendar, Google Calendar, or Outlook
 - 🌍 **Animated world map background** — with SVG flight path animation
@@ -88,8 +104,7 @@ The itinerary step runs only for new plans, rebuilds and edits. For a hotel-only
 ### Technical Features
 
 - ⚡ **Graph-level parallelism** — flight, hotel, weather, visa agents run simultaneously in LangGraph threads
-- ⚡ **Async concurrency within agents** — `asyncio.gather()` fetches airports+airlines or weather+forecast concurrently
-- ⚡ **Itinerary parallelism** — days generated concurrently with `ThreadPoolExecutor(max_workers=5)`
+- ⚡ **Async concurrency** — `asyncio.gather()` fetches current weather and forecast together. Up to five async workers generate itinerary days.
 - 🧭 **Router Agent** — asks the primary Groq model to classify every request using trip context and up to four prior user messages. Invalid replies, API errors and timeouts fall back to local rules. A request for flights alone can run without an existing itinerary.
 - 🗃️ **Entity persistence** — `destination`, `origin`, `duration_days`, `travelers`, `trip_start_date` persisted in PostgreSQL checkpoint and carried forward automatically to every follow-up turn
 - ✂️ **Surgical day editing** — `_splice_day_into_itinerary()` regex-replaces only the targeted `## Day N` section in existing markdown; all other days untouched
@@ -99,8 +114,8 @@ The itinerary step runs only for new plans, rebuilds and edits. For a hotel-only
 - 🐳 **Docker deployment** — multi-stage build with non-root user
 - 🏥 **Health checks** — `/health` endpoint for container orchestration
 - 🔄 **Graceful fallbacks** — Missing flight quotes leave the budget incomplete. Searches work without Redis.
-- 🔄 **Rate-limit auto-retry** — `RateLimitedChatGroq` parses Groq's `"try again in Xs"` and sleeps exactly that long (up to 5 retries)
-- 🧪 **Test coverage** — Vitest + React Testing Library for frontend components
+- 🔄 **Groq rate limits** — itinerary workers share a limiter that reads retry and quota headers. Long waits can pause generation and produce a warning.
+- 🧪 **Test coverage** — Python unit and integration tests, Node API tests, and Vitest with React Testing Library
 
 ## 🏁 Getting Started <a name = "getting_started"></a>
 
@@ -110,11 +125,11 @@ The itinerary step runs only for new plans, rebuilds and edits. For a hotel-only
 - **Node.js 22.12+** and **npm** for the Vite client
 - **[uv](https://docs.astral.sh/uv/)** — Python package manager
 - **PostgreSQL** — local or cloud ([Neon](https://neon.tech/), [Render](https://render.com/), [Supabase](https://supabase.com/))
-- **API keys** (all have free tiers):
-  - [Groq](https://console.groq.com/) — LLM inference
-  - [Tavily](https://tavily.com/) — fallback hotel search + visa search
-  - [SerpApi](https://serpapi.com/google-flights-api) — Google Flights
-  - [OpenWeather](https://openweathermap.org/api) — weather forecasts
+- **Provider credentials** for the features you use
+  - [Groq](https://console.groq.com/) — routing, summaries, visa synthesis and default itinerary generation
+  - [SerpApi](https://serpapi.com/) — Google Flights, Google Hotels and visa research
+  - [OpenWeather](https://openweathermap.org/api) — current conditions and forecasts
+  - [Tavily](https://tavily.com/) — optional hotel search fallback
 
 ### Local Installation
 
@@ -128,37 +143,42 @@ cd Travel-Brain
 **2. Install Python dependencies**
 
 ```bash
-uv sync
+uv sync --locked
 ```
 
-This creates a virtual environment at `.venv` and installs all packages from `pyproject.toml`.
+This creates `.venv` and installs the versions in `uv.lock`, including FastMCP 2.x and LangChain MCP Adapters.
 
 **3. Install Node.js dependencies**
 
 ```bash
-npm ci --prefix server
+npm ci --include=dev
+npm ci --prefix server --include=dev
 npm ci --prefix client --include=dev
 ```
 
 **4. Configure environment variables**
 
-Copy `.env.example` to `.env` and fill in your keys:
+For a new installation, copy the template in the repository root. Skip this step if you already have a root `.env`.
 
 ```bash
 cp .env.example .env
 ```
 
-Edit `.env`:
+In PowerShell, use `Copy-Item .env.example .env`. Keep all provider keys in the root `.env` and out of the frontend. Replace the placeholders below and leave unused optional keys blank.
 
 ```dotenv
 # ---- LLM ----
 GROQ_API_KEY=gsk_xxxxxxxxxxxxx
 GROQ_MODEL=openai/gpt-oss-20b
+GROQ_ITINERARY_API_KEY=
+GROQ_ITINERARY_MODEL=
+GEMINI_ITINERARY_API_KEY=
 
 # ---- MCP servers ----
-TAVILY_API_KEY=tvly-xxxxxxxxxxxxx
 SERPAPI_API_KEY=xxxxxxxxxxxxx
 OPENWEATHER_API_KEY=xxxxxxxxxxxxx
+TAVILY_API_KEY=
+AVIATIONSTACK_API_KEY=
 
 # ---- LangGraph checkpointer + trips DB ----
 DATABASE_URL=postgresql://user:password@host:5432/dbname
@@ -176,17 +196,20 @@ SESSION_SECRET=replace_with_a_unique_random_secret
 
 | Variable | Required | Purpose | Default |
 |---|:---:|---|---|
-| `GROQ_API_KEY` | ✅ | AI model (Groq inference) | — |
+| `GROQ_API_KEY` | Yes, unless supplied in the session | Routing, summary, visa synthesis, hotel fallback and default itinerary generation | — |
 | `DATABASE_URL` | Yes | PostgreSQL for sessions, saved trips and checkpoints | — |
 | `SESSION_SECRET` | Required in production | Stable random secret shared by API instances | Random per development process |
 | `COOKIE_SECURE` | For HTTPS | Require secure session cookies | Enabled in production |
 | `TRUST_PROXY_HOPS` | For trusted proxies | Count of trusted proxy hops | Disabled |
-| `TAVILY_API_KEY` | ✅ | Hotel fallback and visa search via Tavily MCP | — |
-| `SERPAPI_API_KEY` | Required for structured flight and hotel quotes | Google Flights and Google Hotels via MCP | — |
-| `OPENWEATHER_API_KEY` | ✅ | Weather forecasts | — |
+| `SERPAPI_API_KEY` | For flights, structured hotels and visas | One key for Google Flights, Google Hotels and Google Search via SerpApi MCP | — |
+| `TAVILY_API_KEY` | For hotel fallback | Web search when Google Hotels cannot provide usable results | — |
+| `OPENWEATHER_API_KEY` | For weather | Current conditions and forecasts via the local Weather server | — |
+| `AVIATIONSTACK_API_KEY` | Optional | AviationStack tools in the separate `uvx` environment | — |
 | `GROQ_MODEL` | ❌ | LLM model identifier | `openai/gpt-oss-20b` |
-| `GROQ_ITINERARY_API_KEY` | Optional | Separate server key for daily itineraries and edits. A session key takes precedence for all agents. | `GROQ_API_KEY` |
+| `GROQ_ITINERARY_API_KEY` | Optional | Separate Groq key for itinerary generation and edits. A session Groq key takes precedence. | `GROQ_API_KEY` |
 | `GROQ_ITINERARY_MODEL` | Optional | Model for itinerary generation and edits | `GROQ_MODEL` |
+| `GEMINI_ITINERARY_API_KEY` | Optional | When set, selects Gemini for itineraries and edits, overriding Groq for this agent only | Unset |
+| `GEMINI_ITINERARY_MODEL` | Optional | Model used when the Gemini itinerary key is set | `gemini-3.8-flash` |
 | `REDIS_URL` | ❌ | Cache server connection string | Disabled when unset |
 | `CACHE_ENABLED` | ❌ | Opt in to Redis caching with a configured `REDIS_URL` | `false` |
 | `CACHE_RECONNECT_SECONDS` | ❌ | Seconds before retrying failed Redis | `60` |
@@ -196,48 +219,34 @@ SESSION_SECRET=replace_with_a_unique_random_secret
 | `LANGCHAIN_TRACING_V2` | ❌ | LangSmith tracing (optional) | — |
 | `LANGCHAIN_API_KEY` | ❌ | LangSmith API key (optional) | — |
 
-The itinerary stage uses up to five async workers with SDK retries, rate-limit retries and a final pass over failed days. Progress is reported per agent. There is no separate itinerary deadline. A dedicated key in the same Groq organization shares its rate limits. Restart the server after editing the root `.env`.
+Leave `GEMINI_ITINERARY_API_KEY` blank to use Groq for the itinerary. Restart the server after editing the root `.env`.
 
-For flight quotes, include a departure city or IATA code, a destination, exact ISO dates and the number of adults. For example, try "Plan a 5-day trip from Delhi to Mumbai for 2 adults on 2027-02-15" with a future departure date. Flight searches are outbound only, even for trips with a return date. The flight budget excludes the journey home. The default cabin is economy. Ambiguous places require airport codes. The current search supports 1 to 9 adults.
+Each itinerary day has a **60-second timeout per attempt**, including SDK retries and rate-limit waits. When quota permits, a full rebuild retries failed days in a final pass. The UI reports progress per agent. The server logs show each day's attempt and elapsed time.
 
-Each flight search makes one SerpApi request for up to three one-way options. Prices are USD snapshots for the entire group. Times are local to each airport. Ask "Refresh flights" for a fresh search or "Use flight option 2" to change the selected fare. The app does not book flights or track live delays.
-
-A dated hotel search uses the same SerpApi key. A four-day trip means three nights. Include an adult count and, for children, their ages (for example, ?2 adults and 2 children aged 6 and 9?). Complete requests use Google Hotels without a Groq extraction call. Incomplete or unavailable searches fall back to Tavily once. Web rates are estimates. Ask ?Use hotel option 2? to select a listed rate or ?Find cheaper hotels? to search by lowest price.
-
-**5. Setup PostgreSQL database**
+**5. Set up PostgreSQL**
 
 Point `DATABASE_URL` at a PostgreSQL database. For a local instance without TLS use `?sslmode=disable`. On a fresh database the application role needs permission to create tables.
 
 **Existing installations** must follow the [database rollout guide](server/db/README.md) before starting against a legacy table. Pause writes and make a backup first. The migration archives old records that have no verified owner. They are never assigned to the first visitor. A migrated installation can start normally.
 
-**6. Build the frontend**
+**6. Start local development**
 
 ```bash
-cd client
-npm run build
-cd ..
+npm run dev
 ```
 
-This creates an optimized production build in `client/dist`.
+Open **http://localhost:5173**. The root command starts Vite and Express together. Vite proxies `/api` and `/health` to Express on port 5000. Press Ctrl+C to stop both. Docker is optional for this workflow.
 
-**7. Start the server**
+**7. Optional local production build**
+
+Stop the development servers first to free port 5000. From the repository root, run the following commands.
 
 ```bash
-cd server
-npm start
+npm --prefix client run build
+npm --prefix server start
 ```
 
-The Express server will:
-- Serve the React build from `client/dist`
-- Listen on `http://127.0.0.1:5000`
-- Spawn Python agents via `uv run python run_agent.py` for each request
-- Verify the owned trips and session schema before accepting requests
-
-**8. Access the application**
-
-Open **http://127.0.0.1:5000** in your browser.
-
-> **Development mode**: open **http://localhost:5173** instead (Vite dev server with HMR). API calls and SSE streams are proxied from Vite to Express on port 5000 automatically.
+Open **http://127.0.0.1:5000**. Express serves the built frontend from `client/dist` and launches Python through `uv run python run_agent.py` for planning requests.
 
 ### Docker Installation
 
@@ -330,10 +339,14 @@ Both the LangGraph checkpointer tables and the `trips` table are created automat
 
 1. **Start a new trip**
 
-   Type your request in the chat input:
+   Enter a request like this in the chat, using a future departure date.
 
    ```
-   Plan a 7-day trip to Tokyo from New York in March for 2 people, mid-range budget
+   Plan a 5-day trip from Bengaluru to Bangkok for 2 adults.
+   Find one-way flights departing on 2027-03-15.
+   Keep the total trip budget under $1,800 for the group.
+   Suggest hotels and a day-by-day itinerary. Nationality: "Indian".
+   Additional details: Include street food and temples. Leave each evening free.
    ```
 
    Or click a suggestion card on the home screen.
@@ -342,7 +355,7 @@ Both the LangGraph checkpointer tables and the `trips` table are created automat
 
    You'll see real-time progress as each agent runs:
    - 🧭 Router Agent: Extracting entities and selecting route
-   - 🛫 Flight Agent: Finding airports and airlines
+   - 🛫 Flight Agent: Checking one-way schedules and fares
    - 🏨 Hotel Agent: Searching accommodations
    - 🌤️ Weather Agent: Fetching forecasts
    - 🛂 Visa Agent: Checking entry requirements
@@ -351,13 +364,7 @@ Both the LangGraph checkpointer tables and the `trips` table are created automat
 
 3. **Review your plan**
 
-The full result card contains these sections
-   - **Plan**: Executive summary with budget breakdown
-   - **Flights**: Airports, airlines, estimated costs
-   - **Hotels**: Accommodation recommendations with links
-- **Weather** with current conditions and available forecast data
-   - **Visa**: Entry requirements, visa type, advisories
-   - **Itinerary**: Day-by-day activity schedule
+   The full result card includes a trip summary, budget, flights, hotels, current weather and available forecasts, visa information and a daily itinerary.
 
 4. **Export or continue**
 
@@ -375,12 +382,19 @@ The full result card contains these sections
 | Find cheaper hotels | Hotels | None. The reply includes the updated budget. |
 | What is the weather in Paris? | Weather | None. The forecast appears under the question. |
 | Change day 3 | None | Only day 3 |
+| Change day 10 of a five-day trip | None | No changes. The app displays an out-of-range warning. |
 | Find cheaper hotels and update day 2 | Hotels | Only day 2 |
 | Rebuild the itinerary | Reuse prior research | All days |
 | Switch to Tokyo or change the trip length | All four providers | All days |
 | Summarize this trip | None | No changes |
 
 The router runs first and the final agent assembles the plan once. **Retained** identifies skipped steps. Every successful follow-up updates the same history card.
+
+### Flight, hotel and visa searches
+
+- **Flights** — Include departure and arrival cities or IATA codes, a future departure date in `YYYY-MM-DD` format and the number of adults (1–9). The default cabin is economy. Tokyo expands to `HND,NRT` in a single search. Use a specific airport code to narrow the search. The app shows up to three one-way options with group prices in USD and local airport times. Ask “Refresh flights” or “Use flight option 2”. The app does not book flights or track live delays.
+- **Hotels** — Include a start date, duration, adult count and any children's ages. A four-day trip means three nights. Google Hotels supplies structured rates. If the search is incomplete or unavailable, the agent tries Tavily once. Treat web rates as estimates. Ask “Use hotel option 2” or “Find cheaper hotels”.
+- **Visas** — Provide the passport country and destination. For example, `Nationality: "India"` and `Nationality: "Indian"` both identify an Indian passport. The agent asks for missing details and never infers nationality from the departure city. It summarizes up to five Google results with source URLs. Confirm entry rules with the relevant embassy before traveling.
 
 ### Trip budgets and fares
 
@@ -411,11 +425,11 @@ After generating an itinerary with a start date:
 If you prefer structured input:
 
 1. Click the **sliders icon** next to the chat input
-2. Fill in your departure city, destination, flight departure date, duration, adult count and total group budget in USD.
+2. Fill in your departure city, destination, flight departure date, duration, adult count and total group budget in USD. Enter the passport country or nationality in **Nationality** for visa research.
 3. Add preferences such as “Start after 10 am, keep afternoons free and suggest vegetarian restaurants” in **Additional details**.
 4. Choose **Use this prompt** to copy the preview into the chat box. Review or edit it before sending. The router, itinerary planner and summary model receive your request, including those preferences.
 
-The four example cards send their prompts immediately. Each uses a future departure date, a specific route and a group budget. Bali flights use Denpasar (DPS), and the Europe rail example searches for the outbound flight to Amsterdam only.
+The four example cards send their prompts immediately. Each includes a future departure date, a route, traveler count, nationality, group budget and preferences. Bali flights use Denpasar (DPS), and the Europe rail example searches for the outbound flight to Amsterdam only.
 
 ## 🛠️ Development <a name = "development"></a>
 
@@ -441,14 +455,26 @@ The four example cards send their prompts immediately. Each uses a future depart
 │   ├── agents/              # router_agent, flight_agent, hotel_agent,
 │   │                        # weather_agent, visa_agent, itinerary_agent, final_agent
 │   ├── graph/               # state.py (TravelState + entity fields), graph.py, runner.py
-│   ├── mcp_servers/         # config.py, local.py, remote.py, weather_server.py
-│   ├── clients/             # llm.py (RateLimitedChatGroq), checkpointer.py, cache.py
+│   ├── mcp_servers/
+│   │   ├── config.py        # Server registry, shared client and tool discovery
+│   │   ├── client.py        # Session-bound adapter calls
+│   │   ├── response.py      # Structured results, text and tool errors
+│   │   ├── serpapi.py       # Shared search invocation and response decoding
+│   │   ├── flights.py       # Flight search and provider error handling
+│   │   ├── remote.py        # Google Hotels, visa research and Tavily fallback
+│   │   ├── local.py         # Weather and AviationStack tools
+│   │   ├── weather_server.py # FastMCP v2 server for OpenWeather
+│   │   └── diagnostics.py   # Per-server connectivity checks
+│   ├── clients/             # LLM clients, Groq rate limits, checkpointer and cache
 │   ├── config/              # settings.py, session.py (ContextVar credentials)
-│   └── utils/               # async_utils.py
+│   └── utils/               # Airport lookup, fare and hotel validation, passports and budgets
+├── tests/                   # Python agent, MCP and checkpoint tests
 ├── .env.example             # Environment template
 ├── docker-compose.yml       # Docker orchestration
 ├── Dockerfile               # Multi-stage Python + Node build
-├── pyproject.toml           # Python dependencies (uv)
+├── package.json             # Combined client and server development command
+├── pyproject.toml           # Direct Python dependencies
+├── uv.lock                  # Resolved Python dependencies
 ├── vercel.json              # Vercel deployment config
 ├── run_agent.py             # stdin/stdout agent bridge (spawned by Node)
 └── check_config.py          # Key/DB validation helper (spawned by Node)
@@ -456,29 +482,50 @@ The four example cards send their prompts immediately. Each uses a future depart
 
 ### Running in Development Mode
 
-After installing the Python, server and client dependencies, run these commands from the repository root.
+Complete the [local installation](#local-installation) once. On subsequent runs, start both services from the repository root.
 
 ```bash
-npm ci --include=dev
 npm run dev
 ```
 
-On subsequent runs, use just `npm run dev`. This starts Express with nodemon and Vite with hot reload. Press Ctrl+C to stop both. To run one service separately, use `npm run dev --prefix server` or `npm run dev --prefix client`.
+This starts Express with nodemon and Vite with hot reload. Press Ctrl+C to stop both. To run one service separately, use `npm run dev --prefix server` or `npm run dev --prefix client`.
 
 Open `http://localhost:5173`. API requests and SSE streams are automatically proxied to Express on port **5000** via `vite.config.js`. SSE proxy buffering is disabled so streaming events arrive in real time.
 
 ### Testing
 
-Run from the repository root after installing both npm projects and running `uv sync`. Set `PHASE2_TEST_URL` to an isolated loopback PostgreSQL instance with database and schema creation privileges. Disable tracing. Database suites skip when this variable is absent.
+Run these checks from the repository root after installing dependencies. Disable tracing for tests. For the database suites, set `PHASE2_TEST_URL` to a disposable PostgreSQL instance on `localhost` or `127.0.0.1` with database and schema creation privileges. Those tests skip when the variable is absent.
 
 ```sh
 npm --prefix client test
 npm --prefix client run build
 node --test server/test/trips.test.js server/test/travel.test.js
-uv run python -m unittest discover -s tests -v
+uv lock --check
+uv pip check
+uv run --locked python -m unittest discover -s tests -v
 ```
 
 The HTTP scenario uses synthetic Paris and Tokyo trips, real Python workers and PostgreSQL, and deterministic provider responses. It checks session separation, checkpoint restoration, one saved update, unchanged itinerary days and a weather follow-up. See [the verification and rollback steps](server/db/README.md).
+
+### Verify MCP and Docker
+
+Run the focused adapter tests and list the local Weather tools without making a weather API request.
+
+```sh
+uv run --locked python -m unittest discover -s tests -p "test_mcp*.py" -v
+uv run --locked python -c "import asyncio; from src.mcp_servers import load_tools; print(sorted(asyncio.run(load_tools('weather'))))"
+```
+
+To repeat discovery in the runtime image, build from a clean source tree with local secrets excluded. The discovery container runs without network access and exits after printing the tool names.
+
+```sh
+docker build -t travel-brain:mcp-check .
+docker run --rm --network none travel-brain:mcp-check uv run python -c "import asyncio; from src.mcp_servers import load_tools; print(sorted(asyncio.run(load_tools('weather'))))"
+```
+
+Both checks should list `get_current_weather` and `get_forecast`. To check the full application, start the [Compose service](#docker-installation) with PostgreSQL configured and open `/health` on its published port. Check `status`, `ready` and `missing` separately. A running server can still lack credentials, and this endpoint does not test individual MCP providers.
+
+**Migration verification** — All 95 Python tests passed with a disposable PostgreSQL database. The Docker image started with `node server/index.js` and Python 3.11.2. It discovered both Weather tools and 13 AviationStack tools over stdio. A local test server verified Streamable HTTP without a live SerpApi search.
 
 ### Adding a New Agent
 
@@ -517,7 +564,7 @@ Error: DATABASE_URL is missing
 ```
 ModuleNotFoundError: No module named 'langchain'
 ```
-→ Run `uv sync` from the project root
+→ Run `uv sync --locked` from the project root
 </details>
 
 <details>
@@ -551,20 +598,17 @@ GROQ_MODEL=<new-model-id>
 <details>
 <summary><b>Visa results empty</b></summary>
 
-The visa agent uses Tavily search. If results are empty:
-
-1. Check `TAVILY_API_KEY` is set correctly
-2. Verify Tavily free-tier quota hasn't been exhausted (1000 searches/month)
-
-If origin/destination aren't extracted, the visa query defaults to generic terms. Mention both cities explicitly: *"Plan a trip from London to Japan"*.
+1. Specify a destination and one passport country. Try `Visa requirements for Japan. Nationality: "Indian".`
+2. Check `SERPAPI_API_KEY` and the available search quota. The visa agent uses Google Search through SerpApi and requires snippets with source URLs.
+3. Check the Groq key if the search succeeds but the summary fails. When automatic research fails, the app directs you to official sources.
 </details>
 
 <details>
 <summary><b>Flight/hotel data missing</b></summary>
 
-For missing flights, check `SERPAPI_API_KEY`, available searches, departure and arrival airport codes, dates and passenger count.
+For missing flights, check `SERPAPI_API_KEY`, available searches, airport codes, departure date and adult count. The server's `[flight]` logs distinguish invalid input, provider errors and rejected fares.
 
-**Tavily free tier**: 1000 searches/month.
+For hotels, check the stay dates and guest count. If Google Hotels cannot return usable rates, verify that `TAVILY_API_KEY` is set for the fallback.
 </details>
 
 <details>
@@ -599,7 +643,7 @@ If the start date is missing, the export falls back to today's date.
 <details>
 <summary><b>Docker build fails</b></summary>
 
-Inspect disk use with `docker system df`. Keep database volumes and backups intact. For an interpreter error, confirm both the Python builder and runtime inherit `python-base` and use `/usr/bin/python3.11`. Verify the lockfile with `npm ci --prefix client --include=dev` before rebuilding.
+Inspect disk use with `docker system df`. Keep database volumes and backups intact. Verify the Python lockfile with `uv lock --check`. For an interpreter error, confirm both the Python builder and runtime inherit `python-base` and use `/usr/bin/python3.11`. After building, [verify MCP and Docker](#verify-mcp-and-docker) to check the runtime environment.
 </details>
 
 <details>
@@ -640,8 +684,9 @@ cd Travel-Brain
 2. **Install dependencies**
 
 ```bash
-uv sync
-npm ci --prefix server
+uv sync --locked
+npm ci --include=dev
+npm ci --prefix server --include=dev
 npm ci --prefix client --include=dev
 ```
 
@@ -668,8 +713,8 @@ npm --prefix client test
 # Build check
 npm --prefix client run build
 
-# Manual Python test
-uv run python -m src.graph.runner
+# Python tests with simulated providers
+uv run --locked python -m unittest discover -s tests -v
 
 # No secrets in commits
 git diff --cached | grep -i "api_key\|password\|secret"
@@ -702,12 +747,15 @@ git diff --cached | grep -i "api_key\|password\|secret"
 - [LangGraph](https://github.com/langchain-ai/langgraph) — multi-agent orchestration
 
 **Data Providers:**
-- [Tavily](https://tavily.com/) — AI-optimized search API (hotels + visa)
-- [SerpApi](https://serpapi.com/google-flights-api) — Google Flights
+- [SerpApi](https://serpapi.com/) — Google Flights, Google Hotels and visa research
+- [Tavily](https://tavily.com/) — hotel search fallback
 - [OpenWeather](https://openweathermap.org/) — weather forecasts
+- [AviationStack](https://aviationstack.com/) — optional aviation data tools
 
 **Infrastructure:**
 - [Model Context Protocol](https://modelcontextprotocol.io/) — standardized LLM-tool integration
+- [FastMCP v2](https://gofastmcp.com/v2/servers/server) — local Weather server
+- [LangChain MCP Adapters](https://github.com/langchain-ai/langchain-mcp-adapters) — tool discovery, sessions and invocation
 - [PostgreSQL](https://www.postgresql.org/) — reliable persistence (checkpoints + trips)
 - [Docker](https://www.docker.com/) — containerization
 
