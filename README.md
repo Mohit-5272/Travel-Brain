@@ -16,6 +16,10 @@
   Describe your trip in plain English and get comprehensive plans with flights, hotels, weather, visa requirements, and day-by-day itineraries — planned by seven agents with four parallel research tasks, with full multi-turn conversational follow-ups.
 </p>
 
+<p align="center">
+  <a href="https://travelbrain-blue.vercel.app/"><strong>Try the live demo</strong></a>
+</p>
+
 [![TravelBrain home screen in dark mode with saved trips, four sample routes and the trip prompt box](docs/screenshots/home.png)](docs/screenshots/home.png)
 
 ## 📝 Table of Contents
@@ -23,9 +27,11 @@
 - [About](#about)
 - [Screenshots](#screenshots)
 - [Architecture](#architecture)
+  - [Production architecture](#production-architecture)
   - [MCP servers and clients](#mcp-servers-and-clients)
 - [Features](#features)
 - [Getting Started](#getting_started)
+  - [Optional LangSmith tracing](#optional-langsmith-tracing)
 - [Deployment](#deployment)
 - [Usage](#usage)
 - [Development](#development)
@@ -70,6 +76,26 @@ Follow a five-day trip from Bengaluru to Bangkok, from the initial request to a 
 | [![Two Bangkok hotel options with nightly prices, ratings and an estimated four-night cost](docs/screenshots/hotel-options.png)](docs/screenshots/hotel-options.png) | [![Updated day three with a late breakfast, a river crossing and a free evening](docs/screenshots/day-edit.png)](docs/screenshots/day-edit.png) |
 
 ## 🏗️ Architecture <a name = "architecture"></a>
+
+### Production architecture
+
+```mermaid
+flowchart TD
+    Browser["Browser"] <-->|"React app, API requests and SSE"| Vercel["Vercel · React and Vite"]
+    Vercel <-->|"/api/* and /health"| Express
+    subgraph Render["Render · Docker web service"]
+        Express["Express"] <--> Python["Python · LangGraph agents"]
+        Python <--> MCP["LangChain MCP adapters"]
+    end
+    Express <-->|"Sessions and saved trips"| Neon["Neon · PostgreSQL"]
+    Python <-->|"Conversation checkpoints"| Neon
+    Python <--> Groq["Groq"]
+    MCP <--> Tools["Local and remote MCP servers"]
+```
+
+Vercel serves the frontend and forwards API requests to Render. The browser receives live agent progress through the same Vercel domain using Server-Sent Events (SSE).
+
+### Trip lifecycle
 
 ```text
 React → Express session and ownership check → Python → LangGraph router
@@ -278,13 +304,28 @@ docker compose logs -f app
 
 The example `APP_PORT=8000` publishes http://localhost:8000. When `APP_PORT` is unset, the host port defaults to 5000. Inside Compose, Express always listens on 5000. Stop the stack with `docker compose down`.
 
+### Optional LangSmith tracing
+
+To inspect a local itinerary run, set these variables in the root `.env`. Use the API endpoint for your LangSmith region. The example uses the US endpoint.
+
+```dotenv
+LANGCHAIN_TRACING_V2=true
+LANGCHAIN_API_KEY=replace_with_your_langsmith_key
+LANGCHAIN_PROJECT=TravelBrain-Development
+LANGCHAIN_ENDPOINT=https://api.smith.langchain.com
+```
+
+Restart `npm run dev`, generate a trip on localhost and open **TravelBrain-Development** in [LangSmith](https://smith.langchain.com/). Expand `itinerary_agent` to inspect model calls, latency and token usage when the provider reports it.
+
+Local tracing sends prompts and responses to LangSmith Cloud. Use synthetic trip details and set `LANGCHAIN_TRACING_V2=false` when finished. Local tracing requires no changes on Render or Vercel. For production tracing, configure the variables on Render only and use a separate project name.
+
 ## 🚀 Deployment <a name = "deployment"></a>
 
 ### Vercel frontend and Render backend
 
-1. **Render** — Build the root `Dockerfile` as a web service. Leave `NODE_PORT` unset so the application and container health check use the platform's `PORT`. Use `/health` as the probe. Supply the server configuration below and the provider keys from the [installation section](#getting_started) through the hosting environment.
+1. **Render** — Deploy `main` as a Docker web service using the repository root and `./Dockerfile`. Leave `NODE_PORT` unset so Express uses Render's `PORT`. Set **Health Check Path** to `/` for a lightweight check. The separate Dockerfile health check still uses `/health`, which runs Python credential and cache checks and can take longer to respond. Supply the server configuration below and the provider keys from the [installation section](#getting_started) through Render's environment settings.
 2. **HTTPS sessions** — Set `COOKIE_SECURE=true`. When TLS terminates at a trusted proxy, set `TRUST_PROXY_HOPS` to the verified proxy depth and restrict direct access to the backend. Check that the browser receives and sends the same `travelbrain_session` cookie on successive requests.
-3. **Vercel** — Use the repository root as the project root. Select Node.js 22 and let [vercel.json](vercel.json) control installation, building and output. Check that **both** rewrites point to the intended backend. The checked-in origin is `https://travelbrain-api.onrender.com`. Change both destinations together if your service uses another hostname.
+3. **Vercel** — Import `main`, set **Root Directory** to `./` and choose **Other** as the **Application Preset**. Select Node.js 22 and leave build overrides disabled. The root [vercel.json](vercel.json) builds the client and forwards both routes below to [the Render backend](https://travelbrain-api-okf2.onrender.com). If you deploy your own backend, change both destinations to your service URL before deploying the frontend.
 4. **Verify before cutover** — Open `/health` through the frontend and check `ready` and `missing` in the JSON. Verify a streamed plan ends with `trip_saved`. Reload, reopen it, then check that another browser profile has separate history. See the [verification and rollback guide](server/db/README.md).
 
 | Vercel setting | Value |
@@ -739,7 +780,7 @@ git diff --cached | grep -i "api_key\|password\|secret"
 
 **Infrastructure:**
 - [ ] Define an operational retention policy for expired sessions and orphaned checkpoints
-- [ ] LangSmith / Langfuse tracing integration
+- [ ] Add per-day labels to itinerary traces in LangSmith
 
 **Testing:**
 - [ ] Expand coverage of ambiguous travel requests
